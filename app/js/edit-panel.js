@@ -1,0 +1,209 @@
+// 攝影棚編輯器 — 編輯面板（edit-panel）
+//
+// 職責：編輯功能嘅 DOM 介面——
+//   揀中工具列（實體名＋旋轉／縮放滑桿＋複製／鎖定／隱藏／刪除掣，
+//     喺底部控制列上面嗰條；縮放同複製只對物件出，鎖定／隱藏兩邊都有）；
+//   物件清單面板（列晒場景物件／人物，撳邊行就揀邊件，同 3D 雙向同步）；
+//   加入物件面板（44 件素材目錄，一撳即加）；
+//   控制列上面嘅復原／重做／回到示範場景掣同儲存狀態字。
+// 呢版只管顯示同收用家輸入：所有實際改動（移／轉／刪／加／undo）
+// 全部經 callbacks 交返 main.js 行唯一通路（驗證→套用→記 undo→
+// 自動儲存），唔好喺呢度直接改場景資料，唔係就會繞過晒啲關卡。
+//
+// UX 規矩（mobile_app_ux）：掣最少 48px 高兼有文字標籤；面板係底部
+// 實色 sheet，最多佔 40% 螢幕高；旋轉用滑桿，唔用兩指扭轉；
+// 刪除單件物件唔使確認對話框（undo 係安全網）。
+import { ASSET_LABEL } from './asset-catalog.js';
+
+// 旋轉角度正規化去 0–359（schema 收 -360..360，顯示同滑桿用 0–359 最直觀）
+export const normalizeDeg = (deg) => ((Math.round(deg) % 360) + 360) % 360;
+// 滑桿 5 度一格；近住 0／45／90／180 嗰啲正位嗰陣吸埋過去（±3 度內）
+function snapDeg(deg) {
+  const d = normalizeDeg(deg);
+  for (const target of [0, 45, 90, 135, 180, 225, 270, 315]) {
+    if (Math.abs(d - target) <= 3) return target;
+  }
+  return d;
+}
+
+// callbacks：onSelect(id)、onAdd(assetId)、onDelete()、onDuplicate()、
+//   onRotateLive(deg)（滑桿郁緊，齋預覽）、onRotateCommit(deg)（鬆手寫入）、
+//   onScaleLive(scale)／onScaleCommit(scale)（同旋轉同一套規矩）、
+//   onToggleLock()、onToggleHidden()、
+//   onUndo()、onRedo()、onReset()、onLayoutChange()（面板／工具列
+//   顯隱變咗，主程式要重新計畫布大細同面板位置）
+export function createEditPanel(callbacks) {
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    editBar: $('editBar'), selName: $('selName'), rotSlider: $('rotSlider'),
+    rotVal: $('rotVal'), deleteBtn: $('deleteBtn'), lockNote: $('lockNote'),
+    scaleLabel: $('scaleLabel'), scaleSlider: $('scaleSlider'), scaleVal: $('scaleVal'),
+    duplicateBtn: $('duplicateBtn'), lockBtn: $('lockBtn'), hideBtn: $('hideBtn'),
+    listPanel: $('listPanel'), objList: $('objList'), addPanel: $('addPanel'),
+    addGrid: $('addGrid'), undoBtn: $('undoBtn'), redoBtn: $('redoBtn'),
+    saveState: $('saveState'),
+  };
+
+  let currentData = null;      // 最近一次 refresh 嘅場景資料（唯讀，用嚟查揀中實體）
+  let currentSelectedId = null;
+  let editBarWasVisible = false;
+
+  function entityOf(id) {
+    if (!currentData || !id) return null;
+    const obj = (currentData.objects || []).find((o) => o.id === id);
+    if (obj) return { kind: '物件', data: obj };
+    const ch = (currentData.characters || []).find((c) => c.id === id);
+    if (ch) return { kind: '人物', data: ch };
+    return null;
+  }
+
+  // ---------- 加入物件面板：44 件目錄砌一次就夠（目錄係常數） ----------
+  Object.entries(ASSET_LABEL).forEach(([assetId, label]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.assetId = assetId;
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      closePanels();
+      callbacks.onAdd(assetId);
+    });
+    els.addGrid.appendChild(b);
+  });
+
+  // ---------- 面板開關（一 at a time，開一個就閂另一個） ----------
+  function closePanels() {
+    els.listPanel.style.display = 'none';
+    els.addPanel.style.display = 'none';
+  }
+  function togglePanel(panel) {
+    // 初始 inline display 係空字串（CSS 嗰邊先寫 none），唔好用 === 'none' 判斷
+    const willOpen = panel.style.display !== 'flex';
+    closePanels();
+    panel.style.display = willOpen ? 'flex' : 'none';
+    callbacks.onLayoutChange();
+  }
+  $('listBtn').addEventListener('click', () => togglePanel(els.listPanel));
+  $('addBtn').addEventListener('click', () => togglePanel(els.addPanel));
+  $('listCloseBtn').addEventListener('click', () => { closePanels(); callbacks.onLayoutChange(); });
+  $('addCloseBtn').addEventListener('click', () => { closePanels(); callbacks.onLayoutChange(); });
+
+  // ---------- 控制列掣 ----------
+  els.undoBtn.addEventListener('click', () => callbacks.onUndo());
+  els.redoBtn.addEventListener('click', () => callbacks.onRedo());
+  $('resetBtn').addEventListener('click', () => callbacks.onReset());
+  els.deleteBtn.addEventListener('click', () => callbacks.onDelete());
+  els.duplicateBtn.addEventListener('click', () => callbacks.onDuplicate());
+  els.lockBtn.addEventListener('click', () => callbacks.onToggleLock());
+  els.hideBtn.addEventListener('click', () => callbacks.onToggleHidden());
+  window.addEventListener('keydown', (e) => {
+    // 桌面鍵盤捷徑（加分項，唔係唯一路徑——UX 規矩）：Ctrl/⌘+Z 復原，
+    // 加 Shift 或者 Ctrl+Y 重做。喺輸入框打字嗰陣唔好攔截。
+    if (!(e.ctrlKey || e.metaKey)) return;
+    if (e.target && (e.target.tagName === 'INPUT' && e.target.type === 'text' ||
+        e.target.tagName === 'TEXTAREA')) return;
+    const key = e.key.toLowerCase();
+    if (key === 'z' && !e.shiftKey) { e.preventDefault(); callbacks.onUndo(); }
+    else if ((key === 'z' && e.shiftKey) || key === 'y') { e.preventDefault(); callbacks.onRedo(); }
+  });
+
+  // ---------- 旋轉滑桿 ----------
+  // input = 郁緊（齋轉節點預覽）；change = 鬆手（先寫入資料嗰刻）
+  els.rotSlider.addEventListener('input', () => {
+    const deg = snapDeg(Number(els.rotSlider.value));
+    els.rotVal.textContent = deg + '°';
+    callbacks.onRotateLive(deg);
+  });
+  els.rotSlider.addEventListener('change', () => {
+    callbacks.onRotateCommit(snapDeg(Number(els.rotSlider.value)));
+  });
+
+  // ---------- 縮放滑桿（只對物件；人物冇 scale 欄，refresh 嗰陣會收起） ----------
+  // 跟旋轉同一套：input = 郁緊（齋縮節點預覽）；change = 鬆手（先寫入）
+  const formatScale = (v) => Number(v).toFixed(2) + '×';
+  els.scaleSlider.addEventListener('input', () => {
+    els.scaleVal.textContent = formatScale(els.scaleSlider.value);
+    callbacks.onScaleLive(Number(els.scaleSlider.value));
+  });
+  els.scaleSlider.addEventListener('change', () => {
+    callbacks.onScaleCommit(Number(els.scaleSlider.value));
+  });
+
+  return {
+    // 場景或者揀選一變就叫：重砌清單、工具列、undo/redo 掣狀態。
+    // data 係目前場景資料（唯讀），selectedId 係目前揀中嘅實體 id。
+    refresh(data, selectedId, { canUndo, canRedo, isLocked }) {
+      currentData = data;
+      currentSelectedId = selectedId;
+
+      // undo/redo 掣：做唔做到要老實灰咗佢，唔好撳落去先知冇反應
+      els.undoBtn.disabled = !canUndo;
+      els.redoBtn.disabled = !canRedo;
+
+      // --- 物件清單（物件＋人物一齊列；撳行 = 揀嗰件） ---
+      els.objList.innerHTML = '';
+      const rows = [
+        ...(data ? data.objects || [] : []).map((o) => ({ kind: '物件', data: o })),
+        ...(data ? data.characters || [] : []).map((c) => ({ kind: '人物', data: c })),
+      ];
+      if (!rows.length) {
+        const empty = document.createElement('div');
+        empty.className = 'listEmpty';
+        empty.textContent = '場景冇任何物件——撳「加入物件」加第一件。';
+        els.objList.appendChild(empty);
+      }
+      rows.forEach(({ kind, data: ent }) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.entityId = ent.id;
+        b.className = 'objRow' + (ent.id === selectedId ? ' active' : '');
+        b.textContent = (ent.name || ent.id) + '（' + kind + '）' +
+          (ent.locked ? ' 🔒' : '') + (ent.hidden ? '（隱藏）' : '');
+        b.addEventListener('click', () => callbacks.onSelect(ent.id));
+        els.objList.appendChild(b);
+      });
+
+      // --- 揀中工具列：有揀選先出 ---
+      const ent = entityOf(selectedId);
+      const visible = !!ent;
+      els.editBar.style.display = visible ? 'flex' : 'none';
+      if (visible) {
+        els.selName.textContent = (ent.data.name || ent.data.id) + '（' + ent.kind + '）';
+        const deg = normalizeDeg(ent.data.rotationY || 0);
+        els.rotSlider.value = String(deg);
+        els.rotVal.textContent = deg + '°';
+        const locked = isLocked(ent.data.id);
+        els.lockNote.style.display = locked ? 'inline' : 'none';
+        els.rotSlider.disabled = locked;
+        els.deleteBtn.disabled = locked;
+
+        // 縮放滑桿＋複製掣只對物件：人物冇 scale 欄（身高用 heightScale，
+        // 唔喺今塊範圍），複製人物留返人物嗰塊——唔啱用就收起，唔好出個死掣
+        const isObject = ent.kind === '物件';
+        const objOnlyDisplay = isObject ? '' : 'none';
+        els.scaleLabel.style.display = objOnlyDisplay;
+        els.scaleSlider.style.display = objOnlyDisplay;
+        els.scaleVal.style.display = objOnlyDisplay;
+        els.duplicateBtn.style.display = objOnlyDisplay;
+        if (isObject) {
+          const scale = ent.data.scale || 1;
+          els.scaleSlider.value = String(scale);
+          els.scaleVal.textContent = formatScale(scale);
+          els.scaleSlider.disabled = locked;
+        }
+
+        // 鎖定／隱藏開關：掣面文字講明「撳落去會變成咩狀態」——
+        // 鎖定中出「解鎖」、顯示中出「隱藏」，唔使估而家係邊個狀態
+        els.lockBtn.textContent = locked ? '解鎖' : '鎖定';
+        els.hideBtn.textContent = ent.data.hidden ? '顯示返' : '隱藏';
+      }
+      if (visible !== editBarWasVisible) {
+        editBarWasVisible = visible;
+        callbacks.onLayoutChange(); // 工具列出／收會改變可用高度，主程式要重計
+      }
+    },
+
+    // 儲存狀態字（頂欄位）：已儲存／儲存中…／未能儲存，三態老實顯示
+    setSaveState(text) { els.saveState.textContent = text; },
+    closePanels,
+  };
+}

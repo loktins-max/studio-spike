@@ -1,0 +1,106 @@
+/* 攝影棚編輯器 — 樣式
+   沿用 spike 嘅視覺語言：深灰實色面板（唔用透明玻璃，跟 MVP 草案介面規矩）、
+   底部大掣＋文字標籤（最少 48px 高）。正式編輯器 UI 喺之後嘅工作塊再擴充。 */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #14161a; color: #e8e9eb;
+  font-family: system-ui, -apple-system, "PingFang HK", "Microsoft JhengHei", sans-serif; }
+body { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+
+/* #stage 會俾鏡頭層按畫幅設定大細；canvas 同疊加框都喺入面 */
+#stage { position: relative; }
+#stage canvas { display: block; touch-action: none; }
+
+.overlay-frame { position: absolute; pointer-events: none; display: none; }
+#safeFrame { inset: 5%; border: 2px solid rgba(255, 210, 63, .85); }
+#gridLines { inset: 0; }
+#gridLines .v, #gridLines .h { position: absolute; background: rgba(255,255,255,.35); }
+#gridLines .v { top: 0; bottom: 0; width: 1px; }
+#gridLines .h { left: 0; right: 0; height: 1px; }
+
+/* 效能計：左上角，monospace 方便讀數 */
+#hud { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 8px; z-index: 10;
+  background: #2b2f36; border: 1px solid #454b54; border-radius: 8px;
+  padding: 8px 10px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
+
+/* 底部控制列 */
+#controls { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 8px 8px max(8px, env(safe-area-inset-bottom));
+  background: #2b2f36; border-top: 1px solid #454b54; }
+#controls button, #controls label.filebtn {
+  min-height: 48px; padding: 10px 14px; border-radius: 8px; border: 1px solid #454b54;
+  background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }
+#controls button.active { background: #d97b29; border-color: #d97b29; color: #fff; }
+#controls .spacer { flex: 1; }
+#sceneName { font-size: 14px; color: #b9bec7; padding: 0 4px; }
+
+/* 錯誤橫額：紅色，內容可能多行（驗證錯誤清單） */
+#err { position: fixed; top: 40%; left: 50%; transform: translate(-50%, -50%); z-index: 20;
+  max-width: 86vw; background: #5a2323; border: 1px solid #a44; border-radius: 8px;
+  padding: 14px 16px; font-size: 14px; line-height: 1.6; display: none; white-space: pre-line; }
+
+/* 版本標記：右上角細字，唔礙眼；內容同診斷報告第一行同一個出處（js/version.js） */
+#versionStamp { position: fixed; top: max(8px, env(safe-area-inset-top)); right: 8px; z-index: 10;
+  font-size: 11px; color: #9aa1ab; background: rgba(43,47,54,.85);
+  padding: 3px 7px; border-radius: 6px; }
+
+/* 診斷狀態字：撳完報告掣之後喺控制列講返結果（下載到未、後備點做） */
+#diagStatus { font-size: 12px; color: #b9bec7; }
+
+/* 診斷報告框：置中大面板，textarea 俾全選複製（iOS 下載唔可靠嗰陣嘅後備路） */
+#reportBox { position: fixed; inset: 6% 5%; z-index: 30; display: none; flex-direction: column;
+  background: #2b2f36; border: 1px solid #454b54; border-radius: 10px; padding: 14px; }
+#reportBox .reportTitle { font-size: 14px; margin-bottom: 8px; }
+#reportText { flex: 1; width: 100%; resize: none; background: #14161a; color: #e8e9eb;
+  border: 1px solid #454b54; border-radius: 8px; padding: 10px;
+  font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; }
+#reportBox .reportBtns { display: flex; gap: 8px; margin-top: 10px; }
+#reportBox button { min-height: 48px; padding: 10px 14px; border-radius: 8px;
+  border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }
+
+/* 揀中名牌：浮喺揀中物件頭頂（位置由編輯層投影計），accent 橙底白字 */
+#selLabel { position: fixed; z-index: 11; display: none; pointer-events: none;
+  transform: translate(-50%, -100%); background: #d97b29; color: #fff;
+  font-size: 12px; padding: 3px 8px; border-radius: 6px; white-space: nowrap; }
+
+/* 揀中工具列：控制列正上方（bottom 由 doLayout 計），實色面板；
+   掣多咗嗰陣准換行（窄螢幕兩行好過迫爆一行），高度由 doLayout 實測 */
+#editBar { position: fixed; left: 0; right: 0; z-index: 10; display: none;
+  align-items: center; gap: 10px; padding: 8px; flex-wrap: wrap;
+  background: #2b2f36; border-top: 1px solid #454b54; }
+#editBar #selName { font-size: 14px; font-weight: 600; white-space: nowrap; }
+#editBar .sliderLabel { font-size: 13px; color: #b9bec7; }
+#editBar #rotSlider, #editBar #scaleSlider { flex: 1 1 110px; min-height: 48px; accent-color: #d97b29; }
+#editBar #rotVal, #editBar #scaleVal { font: 13px ui-monospace, Menlo, Consolas, monospace; min-width: 40px; }
+#editBar #lockNote { display: none; font-size: 13px; color: #d9b23f; }
+#editBar button { min-height: 48px; padding: 10px 14px; border-radius: 8px;
+  border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }
+#editBar button:disabled, #controls button:disabled { opacity: .45; cursor: default; }
+
+/* 底部 sheet 面板（清單／加入）：實色、最多 40% 螢幕高、自己捲動；
+   bottom 由 doLayout 按控制列＋工具列高度計，唔好寫死 */
+.sheetPanel { position: fixed; left: 8px; right: 8px; z-index: 15; display: none;
+  flex-direction: column; max-height: 40vh; background: #2b2f36;
+  border: 1px solid #454b54; border-radius: 10px; padding: 10px; }
+.sheetPanel .panelHead { display: flex; align-items: center; justify-content: space-between;
+  font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+.sheetPanel .panelHead button { min-height: 48px; padding: 10px 14px; border-radius: 8px;
+  border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }
+#objList { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+#objList .objRow { min-height: 48px; padding: 10px 12px; border-radius: 8px; text-align: left;
+  border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 14px; cursor: pointer; }
+#objList .objRow.active { background: #d97b29; border-color: #d97b29; color: #fff; }
+#objList .listEmpty { font-size: 14px; color: #b9bec7; padding: 10px 4px; }
+#addGrid { overflow-y: auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+#addGrid button { min-height: 48px; padding: 8px 4px; border-radius: 8px;
+  border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 14px; cursor: pointer; }
+
+/* 儲存狀態字：控制列入面細字，三態（已儲存／儲存中…／未能儲存）老實顯示 */
+#saveState { font-size: 12px; color: #b9bec7; padding: 0 4px; }
+
+/* WebGL context 丟失提示：琥珀色，同真錯誤（紅）分開——呢個多數會自動恢復 */
+#ctxLost { position: fixed; top: 40%; left: 50%; transform: translate(-50%, -50%); z-index: 20;
+  max-width: 86vw; background: #4a3a14; border: 1px solid #d9b23f; border-radius: 8px;
+  padding: 14px 16px; font-size: 14px; line-height: 1.6; display: none; }
+#ctxLost button { margin-top: 10px; min-height: 48px; padding: 10px 14px; border-radius: 8px;
+  border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }

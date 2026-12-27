@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>攝影棚編輯器 — 階段 1 骨架</title>
+<meta name="theme-color" content="#2b2f36">
+<link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+  <!-- #stage 會俾鏡頭層按畫幅設定大細；canvas 同疊加框都喺入面 -->
+  <div id="stage">
+    <div id="safeFrame" class="overlay-frame"></div>
+    <div id="gridLines" class="overlay-frame">
+      <div class="v" style="left:33.333%"></div><div class="v" style="left:66.666%"></div>
+      <div class="h" style="top:33.333%"></div><div class="h" style="top:66.666%"></div>
+    </div>
+  </div>
+
+  <div id="hud">載入中…</div>
+  <!-- 揀中名牌：跟住揀中物件頭頂浮動（位置由編輯層每幀投影計），平時隱藏 -->
+  <div id="selLabel"></div>
+  <!-- 版本標記：右上角細字，內容由診斷層讀 version.js 填入（唯一出處） -->
+  <div id="versionStamp"></div>
+  <div id="err"></div>
+  <div id="ctxLost">
+    圖形畫面（WebGL）中途丟失咗——多數係手機記憶體壓力或者切換 app 引致。
+    而家等緊瀏覽器自動恢復，唔使撳任何嘢；如果等一陣都未返嚟，撳下面「重新載入」。
+    <br><button id="ctxReloadBtn" type="button">重新載入</button>
+  </div>
+
+  <!-- 診斷報告框：顯示報告全文（iOS 下載唔可靠嗰陣嘅後備路），平時隱藏 -->
+  <div id="reportBox">
+    <div class="reportTitle">診斷報告（下載 .txt，或者全選複製全文貼返去 chat）</div>
+    <textarea id="reportText" readonly></textarea>
+    <div class="reportBtns">
+      <button id="reportDownloadBtn" type="button">下載 .txt</button>
+      <button id="reportCloseBtn" type="button">關閉</button>
+    </div>
+  </div>
+
+  <!-- 揀中工具列：揀中物件／人物先出（edit-panel 控制顯隱同內容）；
+       位置喺控制列正上方（bottom 由 main.js 嘅 doLayout 計）。
+       旋轉／縮放滑桿同複製掣只對物件出（人物冇 scale 欄、複製留返
+       人物嗰塊）；鎖定／隱藏開關物件同人物都有（schema 兩邊都有欄）。 -->
+  <div id="editBar">
+    <span id="selName"></span>
+    <label class="sliderLabel" for="rotSlider">旋轉</label>
+    <input id="rotSlider" type="range" min="0" max="355" step="5" value="0">
+    <span id="rotVal">0°</span>
+    <label class="sliderLabel" id="scaleLabel" for="scaleSlider">縮放</label>
+    <input id="scaleSlider" type="range" min="0.5" max="2" step="0.05" value="1">
+    <span id="scaleVal">1.00×</span>
+    <span id="lockNote">已鎖定，唔郁得</span>
+    <button id="duplicateBtn" type="button">複製</button>
+    <button id="lockBtn" type="button">鎖定</button>
+    <button id="hideBtn" type="button">隱藏</button>
+    <button id="deleteBtn" type="button">刪除</button>
+  </div>
+
+  <!-- 物件清單面板：底部 sheet，最多 40% 螢幕高；撳行即揀嗰件 -->
+  <div id="listPanel" class="sheetPanel">
+    <div class="panelHead">
+      <span>物件清單</span>
+      <button id="listCloseBtn" type="button">關閉</button>
+    </div>
+    <div id="objList"></div>
+  </div>
+
+  <!-- 加入物件面板：44 件素材目錄，一撳即加（加喺場景中心附近兼自動揀中） -->
+  <div id="addPanel" class="sheetPanel">
+    <div class="panelHead">
+      <span>加入物件（揀一件即加）</span>
+      <button id="addCloseBtn" type="button">關閉</button>
+    </div>
+    <div id="addGrid"></div>
+  </div>
+
+  <div id="controls">
+    <span id="sceneName"></span>
+    <span id="viewBtns"></span>
+    <button id="undoBtn" type="button">復原</button>
+    <button id="redoBtn" type="button">重做</button>
+    <button id="listBtn" type="button">物件清單</button>
+    <button id="addBtn" type="button">加入物件</button>
+    <span id="saveState">已儲存</span>
+    <span class="spacer"></span>
+    <label class="filebtn">揀場景 JSON<input id="fileInput" type="file" accept=".json,application/json" hidden></label>
+    <button id="resetBtn" type="button">回到示範場景</button>
+    <button id="diagDownloadBtn" type="button">下載診斷報告</button>
+    <button id="diagShowBtn" type="button">顯示報告全文</button>
+    <span id="diagStatus"></span>
+  </div>
+
+<!-- 診斷層要排喺主模組之前獨立載入：main.js 死咗嗰陣佢已經行咗、照樣出聲 -->
+<script type="module" src="./js/diagnostics.js"></script>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
