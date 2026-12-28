@@ -1,0 +1,74 @@
+{
+  "wardrobe": {
+    "triangles": 140,
+    "size_m": [
+      1.26,
+      2.02,
+      0.675
+    ],
+    "file_kb": 4.0,
+    "sha256": "eac1a35d00ecd89781ff8b746b64d5fc799029a8340e1ca8a7e8a0402269e731"
+  },
+  "window": {
+    "triangles": 84,
+    "size_m": [
+      1.2,
+      1.2,
+      0.07
+    ],
+    "file_kb": 2.8,
+    "sha256": "7009aff2bd95f62d97c7b7813e7d95c8b4773dc9a4546e2516d93b481f1ab726"
+  },
+  "stool": {
+    "triangles": 232,
+    "size_m": [
+      0.38,
+      0.45,
+      0.374
+    ],
+    "file_kb": 5.7,
+    "sha256": "f85c427218655b6e7ec2ef067dcd4703b7ad3a3fc0bdf249c564606ed352a891"
+  },
+  "chair_office": {
+    "triangles": 224,
+    "size_m": [
+      0.58,
+      1.1,
+      0.58
+    ],
+    "file_kb": 5.7,
+    "sha256": "f7e24f2db68cde63488af7f8f98b82513eaf489821330fd6505b492475c724e5"
+  },
+  "door": {
+    "triangles": 328,
+    "size_m": [
+      0.9,
+      2.1,
+      0.137
+    ],
+    "file_kb": 7.6,
+    "sha256": "b0919a103ad83278a86d98d299e2fbd2c36070693f31c0fa622ac415d5d53333"
+  },
+  "adult_female": {
+    "triangles": 244,
+    "size_m": [
+      0.349,
+      1.65,
+      0.243
+    ],
+    "file_kb": 15.5,
+    "sha256": "1a0ffad37f44f9a08cc275c1bf35e64ab6e7048c281dfcad28ee2dce6e988757",
+    "bones": 17
+  },
+  "adult_male": {
+    "triangles": 216,
+    "size_m": [
+      0.371,
+      1.75,
+      0.257
+    ],
+    "file_kb": 14.2,
+    "sha256": "70bd2a7430f5b9cf52a26b8a2d5e742d9979b73d5b21be2841bf0bc83163e596",
+    "bones": 17
+  }
+}

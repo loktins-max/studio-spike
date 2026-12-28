@@ -1,0 +1,211 @@
+{
+  "sofa_1seat": {
+    "source_name": "loungeChair",
+    "triangles": 128,
+    "size_m": [
+      0.98,
+      0.92,
+      0.82
+    ],
+    "file_kb": 8.7,
+    "sha256": "6f412fd01cf3c9184782a60778925a6d05a4a5348141c9044d6207a43f10e49c"
+  },
+  "sofa_2seat": {
+    "source_name": "loungeSofa",
+    "triangles": 128,
+    "size_m": [
+      1.96,
+      0.92,
+      0.82
+    ],
+    "file_kb": 8.7,
+    "sha256": "45a79cf154b5ca275f27ff4edde773f33055e8a405e98def5717b74be5bf3014"
+  },
+  "table_dining": {
+    "source_name": "tableCross",
+    "triangles": 178,
+    "size_m": [
+      1.704,
+      0.695,
+      0.895
+    ],
+    "file_kb": 7.3,
+    "sha256": "dcb6103a210e1fa1be552ea3f37a0a33eded6441725940b1674faa7eae9759b8"
+  },
+  "table_round": {
+    "source_name": "tableRound",
+    "triangles": 80,
+    "size_m": [
+      1.386,
+      0.733,
+      1.6
+    ],
+    "file_kb": 4.0,
+    "sha256": "68ebedad6eec604c6321025423b49dc00bc6250f746585da786d2c6a94e90aa0"
+  },
+  "desk": {
+    "source_name": "desk",
+    "triangles": 198,
+    "size_m": [
+      1.469,
+      0.769,
+      0.785
+    ],
+    "file_kb": 9.3,
+    "sha256": "f6168dc2bcc5f73cd059628f202d49487d752a9f691c73a7456d1326fabaac64"
+  },
+  "chair_dining": {
+    "source_name": "chairCushion",
+    "triangles": 198,
+    "size_m": [
+      0.4,
+      0.92,
+      0.4
+    ],
+    "file_kb": 11.5,
+    "sha256": "b1618a94f1cf64cb714794ae895cc52a8ce1b3915b66b0d19aed9596dfc5745a"
+  },
+  "bed_single": {
+    "source_name": "bedSingle",
+    "triangles": 214,
+    "size_m": [
+      1.142,
+      0.75,
+      2.25
+    ],
+    "file_kb": 15.5,
+    "sha256": "96a9b3d6a4cc91ab35cdf6bd9247eb4c41a846e50e8c96ba4a3136349f520387"
+  },
+  "bed_double": {
+    "source_name": "bedDouble",
+    "triangles": 264,
+    "size_m": [
+      1.912,
+      0.75,
+      2.25
+    ],
+    "file_kb": 17.6,
+    "sha256": "2d20e0855710664074f8a15eee71a58097359d15853886700460c16e65edec7d"
+  },
+  "bookshelf": {
+    "source_name": "bookcaseOpen",
+    "triangles": 320,
+    "size_m": [
+      0.8,
+      1.76,
+      0.5
+    ],
+    "file_kb": 11.0,
+    "sha256": "1b4d326dc0cfb1564da9a9c47ccfee31fc6c0d35362bed8b5b84a7381500193d"
+  },
+  "shelf": {
+    "source_name": "bookcaseOpenLow",
+    "triangles": 184,
+    "size_m": [
+      0.8,
+      0.8,
+      0.5
+    ],
+    "file_kb": 7.0,
+    "sha256": "5ec4283e880f5747c959c9c400bf703eba12a5ab4ec1cddf1fc1f82166057e17"
+  },
+  "fridge": {
+    "source_name": "kitchenFridge",
+    "triangles": 250,
+    "size_m": [
+      0.86,
+      1.84,
+      0.584
+    ],
+    "file_kb": 19.2,
+    "sha256": "285fd19879a98aa7a059d46116d7c2268c82b9ad2240d915d56a833734793b57"
+  },
+  "plant": {
+    "source_name": "pottedPlant",
+    "triangles": 60,
+    "size_m": [
+      0.424,
+      1.308,
+      0.483
+    ],
+    "file_kb": 4.7,
+    "sha256": "c0bebe40af9dc6698eb16ae615a27f10eaa2cb8d3199c4e38cd157efeae58dd2"
+  },
+  "lamp_floor": {
+    "source_name": "lampRoundFloor",
+    "triangles": 76,
+    "size_m": [
+      0.304,
+      1.72,
+      0.351
+    ],
+    "file_kb": 5.7,
+    "sha256": "08d0544af64f2a63e418b3eeb6d187c390692d2237245df24078f8647c84598e"
+  },
+  "bench": {
+    "source_name": "bench",
+    "triangles": 170,
+    "size_m": [
+      0.8,
+      0.94,
+      0.4
+    ],
+    "file_kb": 6.6,
+    "sha256": "f08680e5235b39d9c92efb3e72cd0118941134adf03c551fae5a2bd5f6dbf819"
+  },
+  "rug": {
+    "source_name": "rugRectangle",
+    "triangles": 28,
+    "size_m": [
+      3.14,
+      0.02,
+      1.84
+    ],
+    "file_kb": 2.4,
+    "sha256": "a5d30835d28ae7c2024ac5ad2b00e88783349c00b1ac72b0f3c8960279d5a379"
+  },
+  "book": {
+    "source_name": "books",
+    "triangles": 62,
+    "size_m": [
+      0.301,
+      0.208,
+      0.189
+    ],
+    "file_kb": 8.4,
+    "sha256": "aaf0ac79036612fc9e8591b3ff24293dd382265ab95795f0d2c55aaf82a49665"
+  },
+  "laptop": {
+    "source_name": "laptop",
+    "triangles": 68,
+    "size_m": [
+      0.528,
+      0.324,
+      0.48
+    ],
+    "file_kb": 5.4,
+    "sha256": "a20153e71e2e994cd7959a384e0e6a3d907961b014bd70453978bcb7f043da56"
+  },
+  "cardboard_box": {
+    "source_name": "cardboardBoxClosed",
+    "triangles": 60,
+    "size_m": [
+      0.425,
+      0.562,
+      0.425
+    ],
+    "file_kb": 4.5,
+    "sha256": "25961d17898ff34a70adc562513b93b126a3a248dcbd54dd1f8191c455417fa8"
+  },
+  "trash_bin": {
+    "source_name": "trashcan",
+    "triangles": 68,
+    "size_m": [
+      0.415,
+      0.856,
+      0.468
+    ],
+    "file_kb": 5.4,
+    "sha256": "6abec7ee8dc4fb801f96a7420e78e50c32f0825a6624571190a3eeda0e6e43d1"
+  }
+}
