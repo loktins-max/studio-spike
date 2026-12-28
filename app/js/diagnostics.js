@@ -4,8 +4,10 @@
 //   1) 全域錯誤捕捉＋開機里程碑：未捕捉錯誤、Promise 拒絕、資源載入
 //      失敗全部記低（window.__appBootErrors）兼出紅色橫額，唔好靜靜
 //      黑屏（階段 0 Tab A9 黑屏事件嘅教訓：冇診斷層就真機齋估）。
-//   2) 看門狗：主程式 5 秒／15 秒都未 ready 就主動出聲，橫額寫齊
-//      已知錯誤＋開機去到邊步＋點樣回報，唔等用家以為部機死咗。
+//   2) 看門狗：兩段式——10 秒未 ready 先出琥珀色「載入中」提示
+//      （唔當錯誤），15 秒都未 ready 先轉紅當失敗；初始化一成功，
+//      看門狗自己嗰塊橫額自動消退，唔等用家以為部機死咗、亦唔會
+//      喺慢載入嗰陣誤報（詳見下面看門狗嗰段註解）。
 //   3) 一鍵診斷報告：主程式正常嗰陣用佢註冊嘅 provider 砌完整報告；
 //      主程式死咗就出後備報告（得診斷層自己知嘅嘢，未有嘅項目老實
 //      寫「未取得／未載入」，唔扮有）。
@@ -34,9 +36,15 @@ window.__appMark = markBootStep; // 俾非模組代碼（例如日後 inline 處
 export function recordError(message) { bootErrors.push(String(message)); }
 
 // ---------- 紅色橫額（同 main.js 共用 #err 嗰個元素） ----------
+// 真錯誤出聲嗰陣要摘走看門狗「載入中」嗰個琥珀色 class，唔好俾
+// 一條真錯誤頂住慢載入提示嘅色嚟顯示（v0.10.2 查修）。
 function showBanner(message) {
   const el = document.getElementById('err');
-  if (el) { el.style.display = 'block'; el.textContent = message; }
+  if (el) {
+    el.style.display = 'block';
+    el.textContent = message;
+    el.classList.remove('watchdog-loading');
+  }
 }
 const HOW_TO_REPORT = '唔該撳底部「顯示報告全文」，將報告全文複製返去 chat（入面有完整診斷記錄）。';
 
@@ -211,23 +219,81 @@ function wireReportButtons() {
   });
 }
 
-// ---------- 2) 看門狗（兩段：5 秒先出聲，15 秒再更新） ----------
-// 橫額內容直接砌齊（已知錯誤＋開機記錄＋點樣回報），唔理之前 display
-// 係咩狀態一律寫入＋顯示；同時改 HUD 做未完成狀態，雙重可見。
-// （階段 0 舊版得一擊 10 秒、仲會因橫額已顯示而靜靜 return，真機
-// 上等於冇出過聲——嗰次教訓嘅改法。）
-function watchdogFire(limitSec) {
-  if (window.__appReady) return;
-  bootErrors.push('看門狗：' + limitSec + ' 秒後主程式仍未完成初始化');
-  const known = bootErrors.slice(0, -1); // 唔好將看門狗自己嗰條當「已知錯誤」再列
-  showBanner('⚠ 初始化未完成（等咗 ' + limitSec + ' 秒都未 ready）。\n' +
-    (known.length ? '已知錯誤：' + known.join('；') + '\n' : '') +
-    '開機記錄去到：' + (bootLog.join(' ＞ ') || '（冇）') + '\n' + HOW_TO_REPORT);
-  const hud = document.getElementById('hud');
-  if (hud) hud.textContent = '載入未完成（' + limitSec + ' 秒）——請睇紅色橫額／撳「顯示報告全文」';
+// ---------- 2) 看門狗（兩段式：10 秒提示，15 秒先當失敗） ----------
+// 舊版 5 秒未 ready 就出紅橫額＋記一條錯誤：冷載入 ~7 秒（v0.5.0
+// live 實測）會誤報，而且初始化成功之後橫額唔識自己收、bootErrors
+// 留低一條假警報（v0.10.2 查修，缺陷二）。新版兩段式：
+//   第一段（10 秒）：琥珀色「載入中」提示——唔係錯誤，唔入
+//     bootErrors；純粹話俾用家知仲載入緊、唔好以為部機死咗
+//     （階段 0「等到以為死機」嗰個教訓仍然要守）。
+//   第二段（15 秒）：先當真失敗——轉紅橫額（內容砌齊已知錯誤＋
+//     開機記錄＋點樣回報）＋記一條看門狗錯誤，兼改 HUD 雙重可見。
+//   邊一段都好，初始化一成功（main.js 嗌 markAppReady），看門狗
+//   自己出嗰塊橫額自動消退；慢載入嗰段冇入 bootErrors，所以報告
+//   唔會留低假警報。第二段已經記低嗰條唔會刪——嗰次真係超過
+//   15 秒先完成，係事實記錄，唔係誤報。
+// 認返自己塊橫額：#err 係同 main.js 真錯誤共用嘅元素，所以看門狗
+// 寫入嗰陣記低成段文字；消退嗰陣要逐字對返係自己嗰段先收，俾真
+// 錯誤覆寫咗就唔准誤收人哋嗰塊。同一道理，看門狗出聲嗰陣如果
+// 橫額已經俾真錯誤佔住，就唔覆寫佢（佢已經出咗聲），淨係記低
+// 自己嗰份記錄同改 HUD。
+let watchdogStage = 0;         // 0 未出聲／1 載入中提示／2 已當失敗
+let watchdogBannerText = null; // 看門狗最近寫入 #err 嗰段文字
+
+function bannerHeldByOther() {
+  const el = document.getElementById('err');
+  return !!el && el.style.display === 'block' && !!el.textContent &&
+    el.textContent !== watchdogBannerText;
 }
-setTimeout(() => watchdogFire(5), 5000);
-setTimeout(() => watchdogFire(15), 15000);
+function showWatchdogBanner(text, isFailure) {
+  if (bannerHeldByOther()) return; // 真錯誤已經出咗聲，唔覆寫佢
+  const el = document.getElementById('err');
+  if (!el) return;
+  el.textContent = text;
+  el.style.display = 'block';
+  el.classList.toggle('watchdog-loading', !isFailure);
+  watchdogBannerText = text;
+}
+function setHudNote(text) {
+  const hud = document.getElementById('hud');
+  if (hud) hud.textContent = text;
+}
+
+function watchdogLoading() {
+  if (window.__appReady) return;
+  watchdogStage = 1;
+  bootLog.push('看門狗：10 秒仍未完成初始化（慢載入，繼續等）');
+  showWatchdogBanner('⏳ 載入中…（等咗 10 秒，主程式仲載入緊——慢網絡／' +
+    '慢裝置會耐啲，唔使撳任何嘢）\n' +
+    '開機記錄去到：' + (bootLog.join(' ＞ ') || '（冇）'), false);
+  setHudNote('載入中…（已等 10 秒，主程式未完成——慢載入唔係出錯）');
+}
+
+function watchdogFailed() {
+  if (window.__appReady) return;
+  watchdogStage = 2;
+  bootErrors.push('看門狗：15 秒後主程式仍未完成初始化');
+  const known = bootErrors.slice(0, -1); // 唔好將看門狗自己嗰條當「已知錯誤」再列
+  showWatchdogBanner('⚠ 初始化未完成（等咗 15 秒都未 ready）。\n' +
+    (known.length ? '已知錯誤：' + known.join('；') + '\n' : '') +
+    '開機記錄去到：' + (bootLog.join(' ＞ ') || '（冇）') + '\n' + HOW_TO_REPORT, true);
+  setHudNote('載入未完成（15 秒）——請睇紅色橫額／撳「顯示報告全文」');
+}
+setTimeout(watchdogLoading, 10000);
+setTimeout(watchdogFailed, 15000);
+
+// 初始化成功嗰陣 main.js 嗌呢個：看門狗自己嗰塊橫額自動消退。
+// 冇出過聲（快載入）就乜都唔做；橫額俾真錯誤覆寫咗就唔郁佢。
+export function markAppReady() {
+  if (!watchdogStage) return;
+  watchdogStage = 0;
+  const el = document.getElementById('err');
+  if (el && watchdogBannerText !== null && el.textContent === watchdogBannerText) {
+    el.style.display = 'none';
+    el.classList.remove('watchdog-loading');
+  }
+  watchdogBannerText = null;
+}
 
 // ---------- 開機即做：標記、版本標記、HUD 提示、掣接線 ----------
 markBootStep('診斷層已啟動');

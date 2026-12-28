@@ -31,7 +31,7 @@ import { createSceneStorage } from './storage.js';
 import { createSceneLibrary } from './scene-library.js';
 import { createLibraryPanel } from './library-panel.js';
 import { ASSET_LABEL, ASSET_SIZE, CHARACTER_LABEL } from './asset-catalog.js';
-import { markBootStep, recordError, registerReportProvider, buildDiagnosticReport, downloadBlobFile } from './diagnostics.js';
+import { markBootStep, recordError, registerReportProvider, buildDiagnosticReport, downloadBlobFile, markAppReady } from './diagnostics.js';
 
 markBootStep('主模組開始執行');
 
@@ -989,7 +989,17 @@ function makeViewButtons(data) {
 
 // ---------- 版面（畫布大細跟視角畫幅） ----------
 const controlsEl = document.getElementById('controls');
-const sheetPanelEls = [listPanelEl, addPanelEl, addCharPanelEl, libraryPanelEl];
+// 每塊 sheet 面板嘅固定部分高度（chromeH：標題列＋邊距；人物面板
+// 仲有底部註腳，量過約 122px，其餘約 78px）同「最低可用高度」
+// （minH＝固定部分＋捲動區 56px，一行 48px 掣完整見到仲有少少
+// 空位）。兩個數點用，見 doLayout 入面面板上限嗰段註解
+// （v0.10.2 查修）。
+const sheetPanels = [
+  { el: listPanelEl, chromeH: 78, minH: 134 },
+  { el: addPanelEl, chromeH: 78, minH: 134 },
+  { el: addCharPanelEl, chromeH: 122, minH: 178 },
+  { el: libraryPanelEl, chromeH: 78, minH: 134 },
+];
 function doLayout() {
   const clientW = document.documentElement.clientWidth;
   const clientH = document.documentElement.clientHeight;
@@ -999,7 +1009,7 @@ function doLayout() {
   // 有 sheet 面板開住嗰陣，工具列同小地圖一齊讓位（CSS class 收
   // 工具列、視錐層收小地圖），面板高度再加一道上限，保證面板頂
   // 唔過畫面頂 8px、關閉掣永遠撳得到。
-  const anyPanelOpen = sheetPanelEls.some((el) => el.style.display === 'flex');
+  const anyPanelOpen = sheetPanels.some(({ el }) => el.style.display === 'flex');
   document.body.classList.toggle('sheet-open', anyPanelOpen);
   if (frustumLayer) frustumLayer.setPanelOpen(anyPanelOpen);
   // 揀中工具列（實體／鏡頭，互斥唔會同時出）出咗嗰陣會食高度，
@@ -1016,15 +1026,26 @@ function doLayout() {
   const panelBottomPx = controlsH + barsH + 8;
   // 面板高度上限：CSS 嘅 40vh 同「面板頂唔好遮住左上角 HUD」兩條
   // 取細嗰條（HUD 係效能預算讀數，俾面板成塊遮住就睇唔到超唔超
-  // 預算）；下限 100px 保證極矮畫面都仲有得捲（內容自己捲動，
-  // 唔會截斷）——真係連 100px 都冇位嗰陣寧願輕輕遮到 HUD，
-  // 都唔好再出現成塊面板飛出畫面、關閉掣撳唔到嗰種壞法。
+  // 預算），舊下限 100 照舊。但有一個救援情況（v0.10.2 查修）：
+  // v0.10.1 live 實測出過事——出圖後控制列脹高，條公式計到得返
+  // 70 → 100 下限夾住面板，但人物面板淨係固定部分已經 ~122px，
+  // 捲動區（flex 入面唯一縮得嗰件）俾人壓到 0、人物掣溢出面板
+  // 撳唔到。所以：如果上限計出嚟嘅捲動區細過 40px（即係塊面板
+  // 實際上用唔到），就擒過 HUD 預留線、升到最低可用高度——擠迫
+  // 到嗰個地步，寧願面板頂輕輕遮到 HUD（被動讀數、閂面板就冇
+  // 事），都唔好成塊面板用唔到。正常緊湊狀態（捲動區 ≥ 40，
+  // 例如 360×640 場景庫嗰 43px）唔觸發救援，HUD 條線照守。
+  // 無論點計有一條硬界唔過得：面板頂至少留 8px（hardCap），
+  // 關閉掣永遠喺畫面內。
   const topReserve = Math.ceil(hudEl.getBoundingClientRect().bottom) + 4;
-  const panelMaxH = Math.max(100,
-    Math.min(Math.round(clientH * 0.4), clientH - panelBottomPx - topReserve));
-  sheetPanelEls.forEach((el) => {
+  const panelMaxByHud = Math.min(Math.round(clientH * 0.4),
+    clientH - panelBottomPx - topReserve);
+  const hardCap = clientH - panelBottomPx - 8;
+  sheetPanels.forEach(({ el, chromeH, minH }) => {
+    let maxH = Math.max(100, panelMaxByHud);
+    if (maxH - chromeH < 40) maxH = Math.max(maxH, Math.min(minH, hardCap));
     el.style.bottom = panelBottomPx + 'px';
-    el.style.maxHeight = panelMaxH + 'px';
+    el.style.maxHeight = maxH + 'px';
   });
   const { w, h } = cameraLayer.layout(availW, availH);
   renderLayer.setSize(w, h);
@@ -1091,6 +1112,7 @@ bootScene()
     renderLayer.renderNow(); // 同步第一幀，唔好齋等 rAF（背景分頁會拖）
     markBootStep('第一幀已渲染');
     window.__appReady = true; // 自動測試用：初始化完成旗（診斷層看門狗都係睇呢支旗）
+    markAppReady(); // 話俾診斷層知初始化完成：看門狗自己出嗰塊橫額自動消退
     markBootStep('初始化完成');
   })
   .catch((e) => {

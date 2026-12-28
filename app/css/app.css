@@ -38,6 +38,9 @@ body { display: flex; align-items: center; justify-content: center; overflow: hi
 #err { position: fixed; top: 40%; left: 50%; transform: translate(-50%, -50%); z-index: 20;
   max-width: 86vw; background: #5a2323; border: 1px solid #a44; border-radius: 8px;
   padding: 14px 16px; font-size: 14px; line-height: 1.6; display: none; white-space: pre-line; }
+/* 看門狗第一段（10 秒未 ready）係琥珀色「載入中」提示，同真錯誤
+   （紅）分開——慢載入唔係出錯，唔好嚇用家（v0.10.2 查修） */
+#err.watchdog-loading { background: #4a3a14; border-color: #d9b23f; }
 
 /* 版本標記：右上角細字，唔礙眼；內容同診斷報告第一行同一個出處（js/version.js） */
 #versionStamp { position: fixed; top: max(8px, env(safe-area-inset-top)); right: 8px; z-index: 10;
@@ -66,6 +69,17 @@ body.previewing #minimap { display: none !important; }
 
 /* 出圖狀態字：撳完出圖掣之後喺控制列講返結果（同診斷狀態字同一套） */
 #outputStatus { font-size: 12px; color: #b9bec7; }
+
+/* 狀態字唔准脹起控制列（v0.10.2 查修，缺陷一觸發點）：出圖／報告
+   之後狀態字會出長文字，舊版任由佢喺控制列中間換行，仲迫到後面
+   兩個診斷掣跌落新一行，控制列脹高 99px（373→472），連累
+   doLayout 將 sheet 面板夾死（人物格塌到 0）。三著一齊落：
+   單行＋省略號（文字幾長都只佔一行高）；order 排到控制列最尾
+   （唔再喺中間迫其他掣換行）；細 basis＋空嗰陣零 basis（未出
+   文字嗰陣完全唔佔位，出咗都只係喺最尾加返一行 18px）。 */
+#outputStatus, #diagStatus { order: 10; flex: 1 1 140px; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#outputStatus:empty, #diagStatus:empty { flex: 0 0 0; }
 
 /* 出圖預覽框：同診斷報告框同一套視覺（置中大面板）；張圖等比縮入框內，
    iOS 下載失敗嗰陣長撳張圖就存到（輸出層會同時嘗試下載） */
@@ -150,7 +164,7 @@ body.sheet-open #editBar, body.sheet-open #camBar { display: none !important; }
 /* 底部 sheet 面板（清單／加入）：實色、最多 40% 螢幕高、自己捲動；
    bottom 由 doLayout 按控制列＋工具列高度計，唔好寫死 */
 .sheetPanel { position: fixed; left: 8px; right: 8px; z-index: 15; display: none;
-  flex-direction: column; max-height: 40vh; background: #2b2f36;
+  flex-direction: column; max-height: 40vh; background: #2b2f36; overflow: hidden;
   border: 1px solid #454b54; border-radius: 10px; padding: 10px; }
 .sheetPanel .panelHead { display: flex; align-items: center; justify-content: space-between;
   font-size: 15px; font-weight: 600; margin-bottom: 8px; }
