@@ -50,6 +50,13 @@ const addPanelEl = document.getElementById('addPanel');
 const addCharPanelEl = document.getElementById('addCharPanel');
 const libraryPanelEl = document.getElementById('libraryPanel');
 const storageWarnEl = document.getElementById('storageWarn');
+const bootMaskEl = document.getElementById('bootMask');
+
+// 載入遮罩收尾：第一幀出咗（成功）或者開機失敗（俾 #err 講明）嗰陣
+// 收起。遮罩本身喺 index.html 靜態存在，主模組行唔到嗰陣佢會留低
+// 繼續寫「載入中」——嗰陣診斷層看門狗橫額（z-20 高過遮罩）會喺
+// 上面出聲，兩者唔互相干涉（查修輪三）。
+function hideBootMask() { if (bootMaskEl) bootMaskEl.style.display = 'none'; }
 
 function showError(msg) {
   errEl.style.display = 'block';
@@ -57,6 +64,21 @@ function showError(msg) {
   recordError(msg); // 同步記入診斷層，診斷報告先至齊全
 }
 function hideError() { errEl.style.display = 'none'; }
+
+// 短暫提示（toast）：操作提示類（「先切去鏡頭視角」「得返一部唔刪得」
+// 嗰種俾拒＋指引）專用，4.5 秒自動消退。唔好用 showError 出呢類——
+// #err 紅橫額係俾真錯誤嘅，唔會自動收，提示掛喺中間幾分鐘會遮住
+// 面板（Inori 回報，查修輪二）；toast 亦唔入診斷錯誤記錄（唔係錯誤）。
+// 連環提示嗰陣計時重新開始，唔會俾前一個嘅計時提早收走。
+const toastEl = document.getElementById('toast');
+let toastTimer = null;
+function showToast(msg) {
+  if (!toastEl) return;
+  toastEl.textContent = msg;
+  toastEl.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.style.display = 'none'; }, 4500);
+}
 
 // 場景 JSON 入面嘅座標修到小數後兩位：拖移計出嚟嘅浮點數唔好成串尾數存入檔
 const round2 = (v) => Math.round(v * 100) / 100;
@@ -67,6 +89,7 @@ try {
   renderLayer = createRenderLayer(stageEl);
 } catch (e) {
   // WebGL 開唔到：出清楚錯誤，唔好靜靜黑屏（階段 0 教訓）
+  hideBootMask(); // 已知失敗：收起載入遮罩，唔好同錯誤橫額打架
   showError('WebGL 開唔到，3D 畫面出唔到（' + e.message + '）。' +
     '呢部裝置／瀏覽器可能唔支援 WebGL，或者俾省電模式／瀏覽器設定擋咗。');
   hudEl.textContent = 'WebGL 初始化失敗';
@@ -102,7 +125,7 @@ const sceneService = createSceneService({
 
 // ---------- 視錐層（階段 2 第四塊：攝影機覆蓋範圍顯示） ----------
 // 純顯示層：喺自由視角畫每部機嘅視錐（逐角 raycast 截斷＋房界
-// 上限，唔出房界）＋俯視小地圖；唔改資料、唔入 undo。raycast 要
+// 上限＋角點夾入房界，遠端角點唔出房界）＋俯視小地圖；唔改資料、唔入 undo。raycast 要
 // 攞場景物件樹同攝影機標記（避開自己），經 scene-service 嘅
 // getter 即時攞。高亮要跟編輯層嘅鏡頭揀選行，但編輯層喺呢層
 // 之後先起——用 editorRef 預留，起好編輯層嗰陣先填（getter 喺
@@ -215,6 +238,7 @@ const outputLayer = createOutputLayer({
   editor,
   getSceneData: () => sceneService.getData(),
   onError: (msg) => showError(msg),
+  onNotice: (msg) => showToast(msg), // 操作提示（唔係錯誤）：短暫 toast，唔好掛紅橫額
   onStatus: (msg) => {
     const el = document.getElementById('outputStatus');
     if (el) el.textContent = msg;
@@ -360,7 +384,7 @@ async function deleteSelectedCamera() {
   const data = sceneService.getData();
   if (!id || !data) return;
   if ((data.cameras || []).length <= 1) {
-    showError('得返呢一部鏡頭，唔刪得——至少留一部鏡頭喺場景。');
+    showToast('得返呢一部鏡頭，唔刪得——至少留一部鏡頭喺場景。');
     return;
   }
   const newData = structuredClone(data);
@@ -377,7 +401,7 @@ async function renameSelectedCamera(name) {
   if (!id) return;
   const trimmed = String(name || '').trim();
   if (!trimmed) {
-    showError('鏡頭名唔可以係空白，今次改名取消。');
+    showToast('鏡頭名唔可以係空白，今次改名取消。');
     syncUi(); // 面板輸入還原返現名，唔好留住個空白喺度
     return;
   }
@@ -635,10 +659,26 @@ async function doReset() {
 // 升起，控制列上面出警告條＋匯出掣——手頭場景可能邊度都未存低，
 // 匯出 JSON 係最後退路，要一眼見到（Inori 事件教訓）。寫入成功就降返。
 let storageFailed = false;
-function setStorageFailed(failed) {
-  storageFailed = failed;
-  storageWarnEl.style.display = failed ? 'flex' : 'none';
+// 儲存失敗旗分來源記（autosave／library 各一面）：警告條喺任一
+// 子系統仲失敗緊嗰陣都要留住，唔准俾另一個子系統嘅成功清走——
+// Inori 假「已儲存」事件（查修輪二）：場景庫存版本寫唔入（警告
+// 出咗），跟住一次自動儲存成功就將旗清埋、狀態出「已儲存」，
+// 但嗰個版本根本冇落庫，reload 之後唔見咗。邊個子系統失敗，
+// 就等邊個子系統下一次寫入成功先清返佢嗰面旗。
+const storageFailures = { autosave: false, library: false };
+function setStorageFailed(failed, source) {
+  if (source) storageFailures[source] = failed;
+  else { storageFailures.autosave = failed; storageFailures.library = failed; }
+  const any = storageFailures.autosave || storageFailures.library;
+  storageFailed = any;
+  storageWarnEl.style.display = any ? 'flex' : 'none';
   doLayout(); // 警告條出／收會改變控制列高度，畫布要跟住計
+}
+// 場景庫寫入失敗嗰陣除咗升旗，儲存狀態字都要即刻改——佢平時淨係
+// 跟自動儲存，唔郁佢就會留住上一次嘅「已儲存」呃人（同上事件）
+function noteLibraryFailure() {
+  setStorageFailed(true, 'library');
+  panel.setSaveState('未能儲存');
 }
 
 // 場景庫面板內容跟返場景庫現況（版本清單要另外讀庫攞）
@@ -663,8 +703,8 @@ async function commitActiveOrWarn() {
   const data = sceneService.getData();
   if (!data || !library.isReady()) return true; // 未有場景／場景庫未起，冇嘢好落實
   const res = await library.commitActive(data);
-  if (res.ok) return true;
-  setStorageFailed(true);
+  if (res.ok) { setStorageFailed(false, 'library'); return true; }
+  noteLibraryFailure();
   recordError('場景庫落實目前場景失敗：' + res.errorName + '：' + res.errorMessage);
   showError('儲存唔到目前場景（' + res.errorName + '），今次操作取消，手頭場景冇郁到。' +
     '先撳控制列上面警告條嘅「匯出 JSON」保住手頭場景。');
@@ -680,15 +720,25 @@ async function switchToScene(id) {
   if (!(await commitActiveOrWarn())) return;
   const read = await library.readScene(id);
   if (!read.ok) {
-    setStorageFailed(true);
+    noteLibraryFailure();
     showError('讀唔到嗰個場景（' + read.errorName + '：' + read.errorMessage + '），冇切換到。');
     return;
   }
-  if (!read.data) { showError('嗰個場景嘅資料唔見咗，冇切換到。'); return; }
+  if (!read.data) { showToast('嗰個場景嘅資料唔見咗，冇切換到。'); return; }
   const result = await sceneService.applyData(read.data);
   if (!result.ok) { showError(result.message); return; }
   hideError();
-  await library.setActive(id);
+  // 目前標記寫唔入要出聲：舊版唔理 setActive 結果，畫面切換咗、
+  // 狀態又出「已儲存」，但重開 app 會返去舊場景（查修輪二）
+  const act = await library.setActive(id);
+  if (!act.ok) {
+    noteLibraryFailure();
+    recordError('切換場景後記低目前場景失敗：' + act.errorName + '：' + act.errorMessage);
+    showError('場景切換咗，但「目前場景」標記寫唔入（' + act.errorName + '）——' +
+      '重開 app 可能會返去舊場景，先撳警告條嘅「匯出 JSON」保住手頭場景。');
+  } else {
+    setStorageFailed(false, 'library');
+  }
   history.clear();
   syncUi();
   scheduleAutosave();
@@ -707,7 +757,7 @@ async function createLibraryScene() {
   }
   const res = await library.createScene(demo);
   if (!res.ok) {
-    setStorageFailed(true);
+    noteLibraryFailure();
     showError('新增場景寫唔入（' + res.errorName + '：' + res.errorMessage + '）。');
     return;
   }
@@ -719,20 +769,22 @@ async function duplicateLibraryScene(id) {
   if (id === library.activeId() && !(await commitActiveOrWarn())) return;
   const res = await library.duplicateScene(id);
   if (!res.ok) {
-    setStorageFailed(true);
+    noteLibraryFailure();
     showError('複製場景失敗：' + res.errorMessage);
     return;
   }
+  setStorageFailed(false, 'library');
   await refreshLibraryPanel();
 }
 
 async function renameLibraryScene(id, name) {
   const res = await library.renameScene(id, name);
   if (!res.ok) {
-    setStorageFailed(true);
+    noteLibraryFailure();
     showError('改名寫唔入：' + res.errorMessage);
     return;
   }
+  setStorageFailed(false, 'library');
   // 改嘅係目前場景：手頭資料同畫面標題要跟住轉（經套用路，唔入 undo）
   if (id === library.activeId() && res.data) {
     const applied = await sceneService.applyData(res.data);
@@ -747,7 +799,7 @@ async function trashLibraryScene(id) {
   if (id === library.activeId()) {
     const others = library.entries().filter((e) => e.id !== id);
     if (!others.length) {
-      showError('得返呢一個場景，唔刪得——先新增多一個場景，先刪到呢個。');
+      showToast('得返呢一個場景，唔刪得——先新增多一個場景，先刪到呢個。');
       return;
     }
     if (!(await commitActiveOrWarn())) return;
@@ -756,26 +808,33 @@ async function trashLibraryScene(id) {
     if (!read.ok || !read.data) { showError('切換唔到去另一個場景，今次刪除取消。'); return; }
     const applied = await sceneService.applyData(read.data);
     if (!applied.ok) { showError(applied.message); return; }
-    await library.setActive(target.id);
+    const act = await library.setActive(target.id);
+    if (!act.ok) {
+      noteLibraryFailure();
+      recordError('刪除目前場景前切換標記寫入失敗：' + act.errorName + '：' + act.errorMessage);
+    }
     history.clear();
     syncUi();
     scheduleAutosave();
   }
   const res = await library.trashScene(id);
-  if (!res.ok) { setStorageFailed(true); showError('刪除寫唔入：' + res.errorMessage); return; }
+  if (!res.ok) { noteLibraryFailure(); showError('刪除寫唔入：' + res.errorMessage); return; }
+  setStorageFailed(false, 'library');
   hideError();
   await refreshLibraryPanel();
 }
 
 async function restoreTrashedScene(id) {
   const res = await library.restoreScene(id);
-  if (!res.ok) { setStorageFailed(true); showError('還原寫唔入：' + res.errorMessage); return; }
+  if (!res.ok) { noteLibraryFailure(); showError('還原寫唔入：' + res.errorMessage); return; }
+  setStorageFailed(false, 'library');
   await refreshLibraryPanel();
 }
 
 async function purgeTrashedScene(id) {
   const res = await library.purgeScene(id);
-  if (!res.ok) { setStorageFailed(true); showError('徹底刪除失敗：' + res.errorMessage); return; }
+  if (!res.ok) { noteLibraryFailure(); showError('徹底刪除失敗：' + res.errorMessage); return; }
+  setStorageFailed(false, 'library');
   await refreshLibraryPanel();
 }
 
@@ -785,11 +844,12 @@ async function saveSceneVersion(label) {
   if (!data || !library.activeId()) return;
   const res = await library.addVersion(library.activeId(), label, data);
   if (!res.ok) {
-    setStorageFailed(true);
+    noteLibraryFailure();
     recordError('存版本寫入失敗：' + res.errorName + '：' + res.errorMessage);
     showError('存版本寫唔入（' + res.errorName + '）——想保住呢個定案位，先匯出 JSON。');
     return;
   }
+  setStorageFailed(false, 'library');
   await refreshLibraryPanel();
 }
 
@@ -801,26 +861,27 @@ async function restoreSceneVersion(vid) {
   const sceneId = library.activeId();
   if (!sceneId) return;
   const got = await library.getVersion(sceneId, vid);
-  if (!got.ok) { setStorageFailed(true); showError('讀唔到版本清單：' + got.errorMessage); return; }
-  if (!got.version) { showError('嗰個版本唔見咗，冇回復到。'); return; }
+  if (!got.ok) { noteLibraryFailure(); showError('讀唔到版本清單：' + got.errorMessage); return; }
+  if (!got.version) { showToast('嗰個版本唔見咗，冇回復到。'); return; }
   const current = sceneService.getData();
   if (current) {
     const auto = await library.addVersion(sceneId, '回復前自動存檔', current);
     if (!auto.ok) {
-      setStorageFailed(true);
+      noteLibraryFailure();
       recordError('回復版本前自動存檔寫入失敗：' + auto.errorName + '：' + auto.errorMessage);
       showError('留意：回復前自動存檔寫唔入（' + auto.errorName + '），今次回復只靠「復原」掣返轉頭。');
     }
   }
   const ok = await commitEdit(structuredClone(got.version.data), { selectAfter: null });
-  if (ok) await refreshLibraryPanel();
+  if (ok) { setStorageFailed(false, 'library'); await refreshLibraryPanel(); }
 }
 
 async function deleteSceneVersion(vid) {
   const sceneId = library.activeId();
   if (!sceneId) return;
   const res = await library.removeVersion(sceneId, vid);
-  if (!res.ok) { setStorageFailed(true); showError('刪除版本寫唔入：' + res.errorMessage); return; }
+  if (!res.ok) { noteLibraryFailure(); showError('刪除版本寫唔入：' + res.errorMessage); return; }
+  setStorageFailed(false, 'library');
   await refreshLibraryPanel();
 }
 
@@ -916,14 +977,14 @@ function scheduleAutosave() {
       storageStatus.lastErrorName = '';
       storageStatus.lastErrorMessage = '';
       panel.setSaveState('已儲存');
-      if (storageFailed) setStorageFailed(false); // 寫得返入，警告條收返
+      setStorageFailed(false, 'autosave'); // 寫得返入：淨係清自動儲存嗰面旗，場景庫嗰面要等場景庫自己寫入成功先清（查修輪二）
     } else {
       storageStatus.consecutiveFailures += 1;
       storageStatus.lastSave = '失敗（寫入 IndexedDB）';
       storageStatus.lastErrorName = result.errorName;
       storageStatus.lastErrorMessage = result.errorMessage;
       panel.setSaveState('未能儲存');
-      setStorageFailed(true); // 警告條＋匯出 JSON 退路要即刻出（規格：儲存失敗嗰陣易見到）
+      setStorageFailed(true, 'autosave'); // 警告條＋匯出 JSON 退路要即刻出（規格：儲存失敗嗰陣易見到）
       recordError('自動儲存寫入 IndexedDB 失敗（連續第 ' + storageStatus.consecutiveFailures +
         ' 次）：' + result.errorName + '：' + result.errorMessage +
         '（場景 JSON 約 ' + storageStatus.sceneBytes + ' bytes）');
@@ -1111,11 +1172,13 @@ bootScene()
     doLayout();
     renderLayer.renderNow(); // 同步第一幀，唔好齋等 rAF（背景分頁會拖）
     markBootStep('第一幀已渲染');
+    hideBootMask(); // 第一幀出咗，載入遮罩退場（之後畫布唔會再係空黑）
     window.__appReady = true; // 自動測試用：初始化完成旗（診斷層看門狗都係睇呢支旗）
     markAppReady(); // 話俾診斷層知初始化完成：看門狗自己出嗰塊橫額自動消退
     markBootStep('初始化完成');
   })
   .catch((e) => {
+    hideBootMask(); // 失敗都要收遮罩，唔好一邊寫載入中一邊出錯誤（#err 喺上面講明）
     showError('載入場景失敗：' + e.message +
       '多數係用 file:// 直接開（fetch 俾瀏覽器擋咗）——請喺 studio-app 目錄行 ' +
       'python3 -m http.server 8000，再開 http://localhost:8000/app/');
@@ -1153,7 +1216,7 @@ async function bootScene() {
 async function initLibrary(data) {
   const res = await library.init(data);
   if (!res.ok) {
-    setStorageFailed(true);
+    setStorageFailed(true, 'library');
     recordError('場景庫初始化失敗：' + res.errorName + '：' + res.errorMessage +
       '——場景庫同版本紀錄用唔到；手頭場景請用「匯出 JSON」保住。');
   }

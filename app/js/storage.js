@@ -10,12 +10,16 @@
 // 教訓：舊版 save() 吞晒錯誤淨回傳 false，報告得返 app 自己估嗰句
 // 「可能儲存空間不足或者私密模式」，配額／封鎖／檔案系統問題完全
 // 分唔開，隔空斷唔到症。
+// 查修輪二（同日，Inori 再回報）：連線俾瀏覽器收走（versionchange）
+// 之後冇 handler、死線永久 cache，全部操作擲 InvalidStateError
+// 要 reload 先好返——而家有 onversionchange 自我了斷＋
+// InvalidStateError 丟線重試一次（withConnection），唔使 reload。
 const DB_NAME = 'studio-app';
 const DB_VERSION = 1;
 const STORE_NAME = 'scenes';
 const CURRENT_KEY = 'current';
 
-function openDb() {
+function openDb(onVersionChange) {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
@@ -24,7 +28,20 @@ function openDb() {
         req.result.createObjectStore(STORE_NAME);
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const conn = req.result;
+      // versionchange：另一個分頁／context 要升版或者刪庫嗰陣，
+      // 瀏覽器會嗌呢條連線收工。唔理佢嘅後果（Inori 事件，
+      // 2026-12-28 查修輪二）：條線俾瀏覽器收走之後，cache 住
+      // 嘅死線令之後每個 transaction 都擲 InvalidStateError
+      // （connection closing），唔 reload 唔會好返。所以一收到
+      // 就自己 close＋通知上層丟棄 cache，下個操作開新線。
+      conn.onversionchange = () => {
+        try { conn.close(); } catch { /* 已收緊，唔使理 */ }
+        if (onVersionChange) onVersionChange();
+      };
+      resolve(conn);
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -65,9 +82,28 @@ export function createSceneStorage() {
   let lastError = null;  // 最近一次失敗嘅 { errorName, errorMessage }；成功即清
   function db() {
     if (!dbPromise) {
-      dbPromise = openDb().catch((e) => { dbPromise = null; throw e; });
+      // versionchange 收線嗰陣丟棄 cache：下個操作會開返新線，
+      // 唔好攬住條死線（見 openDb 註解）
+      dbPromise = openDb(() => { dbPromise = null; })
+        .catch((e) => { dbPromise = null; throw e; });
     }
     return dbPromise;
+  }
+
+  // 行一次操作，俾 InvalidStateError（connection closing）嗰陣
+  // 自動重試一次：呢個錯誤九成係手上條連線俾瀏覽器收咗
+  // （versionchange／其他 context 郁過個庫），唔係資料本身有
+  // 事——丟棄 cache、開新線重行就得，唔好要用人手 reload
+  // （Inori 事件：舊版死線永久 cache，全部操作死到 reload 為止）。
+  // 只重試一次：新線都係咁錯就係真故障，如實回報，唔好無限 loop。
+  async function withConnection(op) {
+    try {
+      return await op(await db());
+    } catch (e) {
+      if (!e || e.name !== 'InvalidStateError') throw e;
+      dbPromise = null;
+      return op(await db());
+    }
   }
 
   return {
@@ -78,14 +114,15 @@ export function createSceneStorage() {
     // 呢層只負責落庫，唔好喺呢度扮驗證。
     async save(data) {
       try {
-        const conn = await db();
-        const tx = conn.transaction(STORE_NAME, 'readwrite');
-        const txDone = transactionDone(tx);
-        txDone.catch(() => {}); // request 同 transaction 雙重 reject 嗰陣唔好漏出未處理拒絕
-        await Promise.all([
-          requestDone(tx.objectStore(STORE_NAME).put(data, CURRENT_KEY)),
-          txDone, // 等埋 transaction 完成先算存好，防 abort 回滾假成功
-        ]);
+        await withConnection(async (conn) => {
+          const tx = conn.transaction(STORE_NAME, 'readwrite');
+          const txDone = transactionDone(tx);
+          txDone.catch(() => {}); // request 同 transaction 雙重 reject 嗰陣唔好漏出未處理拒絕
+          await Promise.all([
+            requestDone(tx.objectStore(STORE_NAME).put(data, CURRENT_KEY)),
+            txDone, // 等埋 transaction 完成先算存好，防 abort 回滾假成功
+          ]);
+        });
         lastError = null;
         return { ok: true };
       } catch (e) {
@@ -98,9 +135,10 @@ export function createSceneStorage() {
     // 同「讀失敗」——舊版兩者一樣靜靜返 null，開庫失敗冇人知。
     async load() {
       try {
-        const conn = await db();
-        const tx = conn.transaction(STORE_NAME, 'readonly');
-        const data = await requestDone(tx.objectStore(STORE_NAME).get(CURRENT_KEY));
+        const data = await withConnection(async (conn) => {
+          const tx = conn.transaction(STORE_NAME, 'readonly');
+          return requestDone(tx.objectStore(STORE_NAME).get(CURRENT_KEY));
+        });
         lastError = null;
         return data || null;
       } catch (e) {
@@ -118,9 +156,10 @@ export function createSceneStorage() {
     // （自動儲存錯誤處理係另一條線啱啱修好，唔好撞車）。
     async getValue(key) {
       try {
-        const conn = await db();
-        const tx = conn.transaction(STORE_NAME, 'readonly');
-        const value = await requestDone(tx.objectStore(STORE_NAME).get(key));
+        const value = await withConnection(async (conn) => {
+          const tx = conn.transaction(STORE_NAME, 'readonly');
+          return requestDone(tx.objectStore(STORE_NAME).get(key));
+        });
         lastError = null;
         return { ok: true, value: value === undefined ? null : value };
       } catch (e) {
@@ -130,14 +169,15 @@ export function createSceneStorage() {
     },
     async putValue(key, value) {
       try {
-        const conn = await db();
-        const tx = conn.transaction(STORE_NAME, 'readwrite');
-        const txDone = transactionDone(tx);
-        txDone.catch(() => {}); // 同 save() 一樣：防雙重 reject 漏出未處理拒絕
-        await Promise.all([
-          requestDone(tx.objectStore(STORE_NAME).put(value, key)),
-          txDone, // 等埋 transaction 完成先算寫好，防 abort 回滾假成功
-        ]);
+        await withConnection(async (conn) => {
+          const tx = conn.transaction(STORE_NAME, 'readwrite');
+          const txDone = transactionDone(tx);
+          txDone.catch(() => {}); // 同 save() 一樣：防雙重 reject 漏出未處理拒絕
+          await Promise.all([
+            requestDone(tx.objectStore(STORE_NAME).put(value, key)),
+            txDone, // 等埋 transaction 完成先算寫好，防 abort 回滾假成功
+          ]);
+        });
         lastError = null;
         return { ok: true };
       } catch (e) {
@@ -147,14 +187,15 @@ export function createSceneStorage() {
     },
     async removeValue(key) {
       try {
-        const conn = await db();
-        const tx = conn.transaction(STORE_NAME, 'readwrite');
-        const txDone = transactionDone(tx);
-        txDone.catch(() => {});
-        await Promise.all([
-          requestDone(tx.objectStore(STORE_NAME).delete(key)),
-          txDone,
-        ]);
+        await withConnection(async (conn) => {
+          const tx = conn.transaction(STORE_NAME, 'readwrite');
+          const txDone = transactionDone(tx);
+          txDone.catch(() => {});
+          await Promise.all([
+            requestDone(tx.objectStore(STORE_NAME).delete(key)),
+            txDone,
+          ]);
+        });
         lastError = null;
         return { ok: true };
       } catch (e) {

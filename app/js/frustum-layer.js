@@ -28,6 +28,20 @@
 //         間房就係個舞台，視錐係俾你睇房入面嘅覆蓋，唔係物理
 //         光線模擬；房外鏡頭（街外望入）就停喺房界遠邊，唔會
 //         截斷喺入房嗰面牆（入口段照出，係啱嘅）。
+//      d. 角點夾入房界（2026-12-28 查修輪二加，Inori 再回報）：
+//         (c) 嗰招有個窿——apex 喺房盒「外面」嗰陣（高度滑桿去到
+//         3.0 米、高過盒頂 2.6；拖鏡頭範圍 ±5.5 米、遠出盒外），
+//         唔穿過個盒嘅射線 rayBoxExit 回傳 null、完全冇上限，
+//         14mm 廣角嗰陣房外機四隻角全部 miss 個盒，角點出界
+//         最勁 7.7 米（實測 D/E/F 案）。所以最後一步：角點計完
+//         距離之後逐軸夾返入房間盒——保證「遠端角點喺房界之內」
+//         無條件成立，唔理部機企喺邊。代價老實講：miss 個盒嘅
+//         射線，角點會俾人拉去最近嘅盒面，遠端面唔再嚴格垂直
+//         於射線——呢個係顯示約定（睇房入面覆蓋）嘅取捨，唔係
+//         物理模擬。口徑要講準：保證嘅係「角點唔出房界」；
+//         房外鏡頭嘅錐身由房外嘅 apex 入房嗰段必然喺房外空間
+//         （鏡頭喺街，錐要入房就必經條街），唔好講成「成個視
+//         錐唔出房」。
 //      老實講埋：畫面正中穿過幼身障礙物（角與角之間）嗰種情況，
 //      逐角截斷截唔到，要靠 (b) 喺畫面度遮返——幾重加埋先夠。
 //   3. 高亮邊部（2026-12-28 查修改）：優先序係「編輯層而家揀中
@@ -217,7 +231,13 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
       // （見檔頭決定 2c；同物件截斷取細嗰個，兩邊都唔穿）
       const boxExit = rayBoxExit(apex, dir);
       if (boxExit != null) useDist = Math.min(useDist, Math.max(LENGTH_FLOOR, boxExit));
-      corners.push(apex.clone().addScaledVector(dir, useDist));
+      // 角點夾入房界（決定 2d）：apex 喺盒外、射線 miss 個盒嗰陣
+      // 上面三重都截唔到，角點逐軸夾返入盒先至保證唔出界
+      const cornerPoint = apex.clone().addScaledVector(dir, useDist);
+      cornerPoint.x = THREE.MathUtils.clamp(cornerPoint.x, ROOM_BOX.minX, ROOM_BOX.maxX);
+      cornerPoint.y = THREE.MathUtils.clamp(cornerPoint.y, ROOM_BOX.minY, ROOM_BOX.maxY);
+      cornerPoint.z = THREE.MathUtils.clamp(cornerPoint.z, ROOM_BOX.minZ, ROOM_BOX.maxZ);
+      corners.push(cornerPoint);
       fullDistances.push(fullDist);
       hitDistances.push(hit);
       boxDistances.push(boxExit);

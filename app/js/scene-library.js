@@ -218,8 +218,13 @@ export function createSceneLibrary(storage) {
       if (index.activeId === id) index.activeId = null;
       const saved = await persistIndex();
       if (!saved.ok) return saved;
-      await storage.removeValue(sceneKey(id));
-      await storage.removeValue(versionsKey(id));
+      // 刪資料嗰兩步都要查結果：舊版唔理回傳值，刪唔乾淨（孤兒
+      // key 留低）都報成功——條目已經出咗索引，呢度失敗要老實
+      // 出聲俾呼叫方出警告，唔好扮刪乾淨（查修輪二）
+      const rmScene = await storage.removeValue(sceneKey(id));
+      if (!rmScene.ok) return rmScene;
+      const rmVersions = await storage.removeValue(versionsKey(id));
+      if (!rmVersions.ok) return rmVersions;
       return { ok: true };
     },
 

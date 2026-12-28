@@ -4,21 +4,51 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: #14161a; color: #e8e9eb;
   font-family: system-ui, -apple-system, "PingFang HK", "Microsoft JhengHei", sans-serif; }
-body { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+/* stage 貼頂錨定（align-items: flex-start），唔好垂直置中：
+   doLayout 已經將 stage 高度計到啱啱係「畫面高 − 控制列 − 工具列」，
+   預期佢貼住畫面頂、下面順序接工具列同控制列。舊版置中會將 stage
+   浮喺畫面正中，頂部留返 (控制列＋工具列)÷2 咁大條黑帶，工具列
+   一出（揀鏡頭／揀物件）stage 再縮再沉——Inori 回報「開面板後
+   畫布頂約 135px 黑帶、場景垂直壓縮，reload 仍在」就係呢個
+   結構（唔係量度污染，數字本身自洽；查修輪二實測：手機揀中
+   鏡頭嗰陣黑帶 339px、stage 得 166px 高）。水平置中保留：
+   鏡頭視角嗰陣 stage 按畫幅收窄，要置中先唔會偏埋一邊。 */
+body { display: flex; align-items: flex-start; justify-content: center; overflow: hidden; }
 
-/* #stage 會俾鏡頭層按畫幅設定大細；canvas 同疊加框都喺入面 */
-#stage { position: relative; }
+/* #stage 會俾鏡頭層按畫幅設定大細；canvas 同疊加框都喺入面。
+   預設 100vw/100vh 係俾開機嗰陣用嘅：主模組未行到 layout 之前
+   stage 冇尺寸，載入遮罩（入面嘅 #bootMask）會冇位企、成個畫面
+   得返深灰底——layout 一行就會用 inline style 蓋過呢個預設，
+   唔影響正常版面（查修輪三）。 */
+#stage { position: relative; width: 100vw; height: 100vh; }
 #stage canvas { display: block; touch-action: none; }
 
 .overlay-frame { position: absolute; pointer-events: none; display: none; }
+
+/* 載入遮罩：蓋住成塊畫布（#stage 入面，absolute 跟 stage 大細），
+   開機到第一幀之前顯示；底色同頁面底色一致、中央一塊面板風標籤
+   （跟 HUD／面板同一套視覺語言，唔另起設計）。z-index 6 喺 stage
+   入面高過 canvas 同疊加框；#err 橫額係 fixed z-20，喺遮罩之上——
+   兩者獨立：遮罩唔理看門狗、看門狗唔理遮罩（查修輪三）。
+   pointer-events: none——遮罩純顯示，唔擋任何操作（載入期間控制列
+   嘅診斷掣照撳到，係主模組死咗嗰陣嘅後備路，唔准擋）。 */
+#bootMask { position: absolute; inset: 0; z-index: 6; display: flex;
+  align-items: center; justify-content: center; background: #14161a;
+  pointer-events: none; }
+#bootMask span { background: #2b2f36; border: 1px solid #454b54; border-radius: 8px;
+  padding: 10px 18px; font-size: 15px; color: #e8e9eb; }
 #safeFrame { inset: 5%; border: 2px solid rgba(255, 210, 63, .85); }
 #gridLines { inset: 0; }
 #gridLines .v, #gridLines .h { position: absolute; background: rgba(255,255,255,.35); }
 #gridLines .v { top: 0; bottom: 0; width: 1px; }
 #gridLines .h { left: 0; right: 0; height: 1px; }
 
-/* 效能計：左上角，monospace 方便讀數 */
+/* 效能計：左上角，monospace 方便讀數。唯讀顯示，唔准食點擊
+   （pointer-events: none）——stage 貼頂之後 canvas 左上角就喺
+   HUD 下面，HUD 食點擊嗰陣嗰一角嘅場景撳唔到／拖唔到
+   （查修輪二實測 elementFromPoint 命中 HUD） */
 #hud { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 8px; z-index: 10;
+  pointer-events: none;
   background: #2b2f36; border: 1px solid #454b54; border-radius: 8px;
   padding: 8px 10px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
 
@@ -42,14 +72,25 @@ body { display: flex; align-items: center; justify-content: center; overflow: hi
    （紅）分開——慢載入唔係出錯，唔好嚇用家（v0.10.2 查修） */
 #err.watchdog-loading { background: #4a3a14; border-color: #d9b23f; }
 
+/* 短暫提示（toast）：頂部置中（面板喺底部，唔會遮到）、實色面板風、
+   pointer-events: none 唔擋操作；顯隱同計時由 main.js showToast 管，
+   幾秒自動消退（查修輪二，Inori 回報提示橫額掛幾分鐘遮面板） */
+#toast { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 50%;
+  transform: translateX(-50%); z-index: 40; display: none; max-width: 86vw;
+  background: #2b2f36; border: 1px solid #d9b23f; border-radius: 8px;
+  padding: 10px 14px; font-size: 14px; line-height: 1.5; color: #e8e9eb;
+  pointer-events: none; text-align: center; }
+
 /* 版本標記：右上角細字，唔礙眼；內容同診斷報告第一行同一個出處（js/version.js） */
 #versionStamp { position: fixed; top: max(8px, env(safe-area-inset-top)); right: 8px; z-index: 10;
+  pointer-events: none;
   font-size: 11px; color: #9aa1ab; background: rgba(43,47,54,.85);
   padding: 3px 7px; border-radius: 6px; }
 
 /* 俯視小地圖：右上角版本標記下面，實色面板風格；顯隱由視錐層
    syncVisibility 用 inline display 控制（自由視角＋視錐開先出） */
 #minimap { position: fixed; top: 42px; right: 8px; z-index: 10; display: none;
+  pointer-events: none;
   background: #2b2f36; border: 1px solid #454b54; border-radius: 8px; }
 body.previewing #minimap { display: none !important; }
 

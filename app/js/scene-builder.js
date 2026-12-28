@@ -157,7 +157,10 @@ function buildRigCharacterNode(ch, sceneData, template) {
   return group;
 }
 
-// 面向指示箭頭（地面圓錐指向 +Z = 人物面向）：真人物同佔位人物共用
+// 面向指示箭頭（地面圓錐指向 +Z = 人物面向）：真人物同佔位人物共用。
+// 呢支箭係編輯指示物，唔係人物模型嘅一部分：標記 userData.editorOnly，
+// 出圖擷取嗰陣編輯層會收起（hideSelectionVisuals），唔好漏入乾淨圖
+// （Inori 補充測試 v0.10.2 回報：乾淨圖人物腳邊有黃色箭嘴，查修輪三修）。
 function buildFacingArrow() {
   const arrow = new THREE.Mesh(
     new THREE.ConeGeometry(0.09, 0.32, 4),
@@ -165,6 +168,7 @@ function buildFacingArrow() {
   );
   arrow.rotation.x = Math.PI / 2;
   arrow.position.set(0, 0.03, 0.42);
+  arrow.userData.editorOnly = true;
   return arrow;
 }
 
@@ -193,14 +197,8 @@ function buildPlaceholderCharacterNode(ch) {
     head.position.y = legH + torsoH + headR;
     group.add(legs, torso, head);
   }
-  // 面向指示：地面箭頭（圓錐瞓低指向 +Z = 人物面向）
-  const arrow = new THREE.Mesh(
-    new THREE.ConeGeometry(0.09, 0.32, 4),
-    new THREE.MeshBasicMaterial({ color: 0xffd23f }),
-  );
-  arrow.rotation.x = Math.PI / 2;
-  arrow.position.set(0, 0.03, 0.42);
-  group.add(arrow);
+  // 面向指示：同真人物共用同一支箭（editorOnly 標記喺 buildFacingArrow 度）
+  group.add(buildFacingArrow());
 
   group.position.copy(posOf(ch.position));
   // 註：坐姿佔位模型本身以 0.45 米坐面高度起；同 supportId 嗰件家具嘅精確

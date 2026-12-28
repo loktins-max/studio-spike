@@ -5,7 +5,7 @@
 // 版本同時存在（檔案連結版／Space 版／Pages 版），報錯嗰陣分唔清
 // 邊個打邊個——呢個中央常數就係防嗰樣嘢。
 export const APP_NAME = '攝影棚編輯器';
-export const APP_VERSION = 'v0.10.2-stage2';
+export const APP_VERSION = 'v0.10.4-stage2';
 export const APP_BUILD_DATE = '2026-12-28';
 
 // 一行版版本字串：版本標記同報告共用，唔好各自砌

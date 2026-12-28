@@ -3,7 +3,9 @@
 // 職責：將場景攝影機嘅畫面俾用家睇／攞走——三種靜圖出圖（階段 2
 // 第一塊）＋全螢幕預覽（阿大 2026-12-28 批准追加，同一塊做埋）：
 //   1) 乾淨圖（clean PNG）：跟選定鏡頭嘅視角＋畫幅出圖——冇 UI、
-//      冇安全框／格線、冇編輯標示（揀選光環／亮邊／攝影機標記收起）；
+//      冇安全框／格線、冇編輯標示（揀選光環／亮邊／攝影機標記／
+//      人物面向箭頭收起——箭頭係 editorOnly 指示物，編輯層擷取嗰陣
+//      一併收，唔好漏入圖，查修輪三）；
 //   2) 通訊圖（comm image）：同一個角度，喺圖上燒入安全框／三分格
 //      （跟返嗰部機自己 safeFrame／gridLines 開關，同畫面顯示一致）
 //      ＋底部標籤條（場景名＋鏡頭名＋畫幅＋焦距），俾溝通對稿用；
@@ -77,9 +79,13 @@ const SRGB_LUT = (() => {
 })();
 
 // deps：renderLayer／cameraLayer／editor（各層本體）、getSceneData
-// （攞目前場景 JSON）、onError（出錯誤橫額）、onStatus（控制列狀態字）、
-// requestLayout（預覽入／出嗰陣 UI 顯隱變咗，請主程式重計版面）
-export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneData, onError, onStatus, requestLayout }) {
+// （攞目前場景 JSON）、onError（出錯誤橫額——真失敗先用）、
+// onNotice（操作提示 toast，幾秒自動消退——「未切去鏡頭視角」嗰種
+// 俾拒＋指引唔係錯誤，唔好掛紅橫額遮面板，Inori 回報查修輪二）、
+// onStatus（控制列狀態字）、requestLayout（預覽入／出嗰陣 UI 顯隱
+// 變咗，請主程式重計版面）
+export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneData, onError, onNotice, onStatus, requestLayout }) {
+  const notice = onNotice || onError; // 後備：冇接 onNotice 嗰陣唔好靜靜冇聲
   const { renderer, scene } = renderLayer;
   let target = null;        // 重用嘅離屏 render target（出圖嗰刻先用）
   let previewUrl = null;    // 預覽框而家顯示嗰張圖嘅 object URL
@@ -168,7 +174,7 @@ export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneDa
   function requireActiveCamera(actionLabel) {
     const cam = activeCamera();
     if (!cam) {
-      onError('出' + actionLabel + '之前，請先切去一個鏡頭視角' +
+      notice('出' + actionLabel + '之前，請先切去一個鏡頭視角' +
         '（而家係自由視角，唔知你想出邊部機）');
       return null;
     }
@@ -227,7 +233,7 @@ export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneDa
   function exportContactSheet() {
     const data = getSceneData();
     const cams = (data && data.cameras) || [];
-    if (!cams.length) { onError('呢個場景冇任何鏡頭，冇總覽圖好出'); return; }
+    if (!cams.length) { notice('呢個場景冇任何鏡頭，冇總覽圖好出'); return; }
     // 逐部機出縮圖（capture 自己會還原視角，逐部行冇問題）
     const thumbs = cams.map((cam) => ({ cam, img: captureCameraImage(cam, THUMB_WIDTH) }));
     const cols = cams.length <= 2 ? cams.length : cams.length <= 4 ? 2 : 3;

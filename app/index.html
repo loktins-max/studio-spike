@@ -15,6 +15,13 @@
       <div class="v" style="left:33.333%"></div><div class="v" style="left:66.666%"></div>
       <div class="h" style="top:33.333%"></div><div class="h" style="top:66.666%"></div>
     </div>
+    <!-- 載入遮罩：開機到第一幀渲染完成之前蓋住成塊畫布，顯示「載入中」
+         （冷載入嗰陣畫布未有內容會全黑一截——Inori 補充測試回報，
+         查修輪三加）。靜態 HTML 已經喺度，主模組未行到都出到；
+         main.js 喺第一幀之後收起佢（失敗路徑都收，俾 #err 橫額講明）。
+         同診斷層看門狗橫額各自獨立：遮罩 z-index 低過 #err，
+         真失敗嗰陣紅橫額喺遮罩之上照出到，唔會俾遮罩擋住。 -->
+    <div id="bootMask"><span>載入中…</span></div>
   </div>
 
   <div id="hud">載入中…</div>
@@ -26,6 +33,12 @@
        只喺自由視角＋視錐開關開住嗰陣出（視錐層 syncVisibility 控制） -->
   <canvas id="minimap" width="168" height="168"></canvas>
   <div id="err"></div>
+  <!-- 短暫提示（toast）：「先切去鏡頭視角先出到圖」嗰類操作提示用，
+       幾秒自動消退，唔好用 #err 紅橫額——嗰塊係俾真錯誤留嘅，
+       唔會自動收，提示掛喺度幾分鐘會遮住面板（Inori 回報，查修輪二）。
+       獨立元素仲避開診斷層看門狗同 #err 嘅文字認領邏輯，唔會撞車。
+       pointer-events: none，出現嗰幾秒都唔擋操作。 -->
+  <div id="toast"></div>
   <div id="ctxLost">
     圖形畫面（WebGL）中途丟失咗——多數係手機記憶體壓力或者切換 app 引致。
     而家等緊瀏覽器自動恢復，唔使撳任何嘢；如果等一陣都未返嚟，撳下面「重新載入」。

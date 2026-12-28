@@ -63,6 +63,8 @@ export function createEditorLayer(deps) {
   let selectedId = null;
   let selectedCameraId = null; // 鏡頭揀選：同 selectedId 互斥，唔會同時有值
   let highlightedMats = [];    // 俾亮邊改過 emissive 嘅材質（連原值），取消揀選嗰陣還原
+  let captureHiddenNodes = []; // 出圖嗰陣俾 hideSelectionVisuals 收起咗嘅 editorOnly
+                               // 指示物（面向箭頭），showSelectionVisuals 照單還原
 
   // ---------- 地面光環（常駐一個，揀中先顯示） ----------
   // 材質唔好用 DoubleSide：three r160 對「雙面＋透明」嘅物件會分
@@ -441,16 +443,32 @@ export function createEditorLayer(deps) {
       deps.onDirty();
     },
 
-    // 出圖專用：暫時收起揀選標示（光環＋亮邊＋名牌），出完圖叫返
-    // showSelectionVisuals 還原。靜圖輸出唔可以有編輯標示，但光環係
-    // 場景入面嘅真 mesh、亮邊係材質狀態——由擁有標示嘅呢層負責收起
-    // 同還原，唔好等輸出層伸手入嚟改（佢唔知邊啲材質改過）。
+    // 出圖專用：暫時收起揀選標示（光環＋亮邊＋名牌）＋全部 editorOnly
+    // 編輯指示物（而家係人物腳邊支面向箭頭，scene-builder 砌嗰陣標記
+    // 咗 userData.editorOnly），出完圖叫返 showSelectionVisuals 還原。
+    // 靜圖輸出唔可以有編輯標示，但光環／箭頭係場景入面嘅真 mesh、
+    // 亮邊係材質狀態——由擁有標示嘅呢層負責收起同還原，唔好等輸出層
+    // 伸手入嚟改（佢唔知邊啲材質改過、邊啲節點係指示物）。
+    // ⚠ 面向箭頭唔止揀中嗰個人物有——全場人物都有，所以要行勻全部
+    // 實體節點收，唔好淨收揀中嗰個（v0.10.3 之前就係冇收呢樣，
+    // 箭頭漏入晒三種出圖，Inori 補充測試捉到，查修輪三修）。
     hideSelectionVisuals() {
       ring.visible = false;
       clearHighlight();
       labelEl.style.display = 'none';
+      captureHiddenNodes = [];
+      entityNodes.forEach((node) => {
+        node.traverse((child) => {
+          if (child.userData.editorOnly && child.visible) {
+            child.visible = false;
+            captureHiddenNodes.push(child);
+          }
+        });
+      });
     },
     showSelectionVisuals() {
+      captureHiddenNodes.forEach((child) => { child.visible = true; });
+      captureHiddenNodes = [];
       const node = selectedId ? entityNodes.get(selectedId) : null;
       if (node) applyHighlight(node);
       deps.onDirty(); // 光環顯隱同名牌由下一幀 updateOverlay 對返
