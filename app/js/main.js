@@ -5,7 +5,9 @@
 //   鏡頭層（camera-layer）：自由視角／場景攝影機切換、畫幅、安全框；
 //   場景服務（scene-service）：載入／驗證／套用場景 JSON（真源出入境）；
 //   編輯層（editor-layer）：揀選、拖移、旋轉預覽（齋郁節點，唔掂真源）；
-//   編輯面板（edit-panel）：工具列／物件清單／加入面板（齋 DOM）。
+//   編輯面板（edit-panel）：工具列／物件清單／加入面板（齋 DOM）；
+//   輸出層（output-layer）：鏡頭靜圖輸出（乾淨圖／通訊圖／總覽圖）
+//     ＋全螢幕預覽（階段 2）；只讀現況渲染，唔改資料、唔入 undo。
 //
 // 編輯嘅唯一通路喺呢度：任何改動（移／轉／縮放／刪／加／複製／
 // 鎖定／隱藏開關／undo／redo／重置）都係「clone 現況 → 改 clone →
@@ -17,6 +19,7 @@ import { createCameraLayer } from './camera-layer.js';
 import { createSceneService } from './scene-service.js';
 import { createEditorLayer } from './editor-layer.js';
 import { createEditPanel } from './edit-panel.js';
+import { createOutputLayer } from './output-layer.js';
 import { createHistory } from './history.js';
 import { createSceneStorage } from './storage.js';
 import { ASSET_LABEL, ASSET_SIZE } from './asset-catalog.js';
@@ -118,6 +121,23 @@ const panel = createEditPanel({
   onRedo: () => { void doRedo(); },
   onReset: () => { void doReset(); },
   onLayoutChange: () => doLayout(),
+});
+
+// ---------- 輸出層（階段 2：靜圖輸出＋全螢幕預覽） ----------
+// 出圖／預覽唔經編輯通路（唔改資料、唔入 undo、唔觸發自動儲存）——
+// 只讀現況渲染；掣由輸出層自己接（跟診斷層嗰套）。版面重計要經
+// doLayout（預覽入／出嗰陣控制列顯隱會變，畫布大細要跟住變）。
+const outputLayer = createOutputLayer({
+  renderLayer,
+  cameraLayer,
+  editor,
+  getSceneData: () => sceneService.getData(),
+  onError: (msg) => showError(msg),
+  onStatus: (msg) => {
+    const el = document.getElementById('outputStatus');
+    if (el) el.textContent = msg;
+  },
+  requestLayout: () => doLayout(),
 });
 
 // 面板（清單／工具列／undo 掣）同場景現況對齊——每次改動完都嗌一次
@@ -312,27 +332,72 @@ async function doReset() {
 // 存之前再驗證一次：唔合格寧願唔存＋出「未能儲存」，唔好存低一份
 // 下次開 app 還原唔返嘅嘢（storage 層唔扮驗證，關卡喺呢度）。
 let saveTimer = null;
+// 儲存狀態（俾診斷報告用）：最近一次結果、連續失敗次數、最近真錯誤、
+// 場景大小、瀏覽器配額估計。Inori 事件（2026-12-28）教訓：失敗原因
+// 要記低真錯誤名／訊息，唔好得 app 自己估嗰句——估句分唔出配額爆、
+// 瀏覽器封鎖定檔案系統問題，隔空冇得斷症。
+const storageStatus = {
+  lastSave: '未有紀錄',
+  lastErrorName: '',
+  lastErrorMessage: '',
+  consecutiveFailures: 0,
+  sceneBytes: 0,
+  estimate: null, // { usage, quota }，由 refreshStorageEstimate 更新
+};
+// 瀏覽器儲存配額估計（navigator.storage.estimate）：非同步攞，cache
+// 住俾報告即時讀；唔支援就留 null，報告老實寫未取得。
+function refreshStorageEstimate() {
+  if (!navigator.storage || !navigator.storage.estimate) return;
+  navigator.storage.estimate()
+    .then((est) => { storageStatus.estimate = { usage: est.usage || 0, quota: est.quota || 0 }; })
+    .catch(() => { /* 攞唔到就留舊值／null，報告會老實寫未取得 */ });
+}
+refreshStorageEstimate();
+
 function scheduleAutosave() {
   panel.setSaveState('儲存中…');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     const data = sceneService.getData();
     if (!data) return;
+    try { storageStatus.sceneBytes = JSON.stringify(data).length; }
+    catch { storageStatus.sceneBytes = -1; }
     let errors;
     try {
       errors = await sceneService.validateData(data);
-    } catch {
+    } catch (e) {
+      // 驗證本身出錯都要記低——舊版呢個 catch 靜靜出「未能儲存」，
+      // 診斷報告一條痕都冇（重現測試 render-test-storage-bug 情景 4
+      // 證實），隔空冇得查。
       panel.setSaveState('未能儲存');
+      storageStatus.lastSave = '失敗（儲存前驗證出錯）';
+      recordError('自動儲存前驗證出錯，冇存：' + (e && e.message ? e.message : String(e)));
       return;
     }
     if (errors.length) {
       panel.setSaveState('未能儲存');
+      storageStatus.lastSave = '失敗（儲存前驗證唔合格）';
       recordError('自動儲存前驗證唔合格，冇存：' + errors[0]);
       return;
     }
-    const ok = await storage.save(data);
-    panel.setSaveState(ok ? '已儲存' : '未能儲存');
-    if (!ok) recordError('自動儲存寫入 IndexedDB 失敗（可能係儲存空間不足或者私密模式）');
+    const result = await storage.save(data);
+    if (result.ok) {
+      storageStatus.consecutiveFailures = 0;
+      storageStatus.lastSave = '成功';
+      storageStatus.lastErrorName = '';
+      storageStatus.lastErrorMessage = '';
+      panel.setSaveState('已儲存');
+    } else {
+      storageStatus.consecutiveFailures += 1;
+      storageStatus.lastSave = '失敗（寫入 IndexedDB）';
+      storageStatus.lastErrorName = result.errorName;
+      storageStatus.lastErrorMessage = result.errorMessage;
+      panel.setSaveState('未能儲存');
+      recordError('自動儲存寫入 IndexedDB 失敗（連續第 ' + storageStatus.consecutiveFailures +
+        ' 次）：' + result.errorName + '：' + result.errorMessage +
+        '（場景 JSON 約 ' + storageStatus.sceneBytes + ' bytes）');
+      refreshStorageEstimate(); // 失敗嗰刻嘅配額數最有斷症價值，刷新一次俾報告用
+    }
   }, 400);
 }
 
@@ -364,6 +429,7 @@ registerReportProvider(() => buildDiagnosticReport({
   contextLost: renderLayer.isContextLost(),
   viewLabel: currentViewLabel(),
   scene: currentSceneSummary(),
+  storage: { ...storageStatus }, // 儲存狀態快照（最近結果／真錯誤／配額估計）
 }));
 
 // ---------- 視角掣 ----------
@@ -475,6 +541,16 @@ bootScene()
 // 還原嗰份唔入 undo（冇「改之前」好記）、唔觸發自動儲存（佢本身就係存檔）。
 async function bootScene() {
   const stored = await storage.load();
+  if (!stored) {
+    // 分清楚「冇存過」同「讀失敗」：開庫失敗（瀏覽器封鎖、檔案系統
+    // 問題）舊版會靜靜當冇存檔，報告冇痕——寫入嗰邊跟住都會全滅，
+    // 呢條記錄係成個儲存故障最早嘅線索，要出聲。
+    const loadError = storage.lastError();
+    if (loadError) {
+      recordError('讀取自動儲存失敗，當冇存檔咁載入示範場景：' +
+        loadError.errorName + '：' + loadError.errorMessage);
+    }
+  }
   if (stored) {
     const result = await sceneService.applyData(stored);
     if (result.ok) {
@@ -491,3 +567,4 @@ window.__sceneService = sceneService;
 window.__editor = editor;
 window.__cameraLayer = cameraLayer;
 window.__history = history;
+window.__outputLayer = outputLayer;

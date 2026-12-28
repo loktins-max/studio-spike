@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>攝影棚編輯器 — 階段 1 骨架</title>
+<title>攝影棚編輯器</title>
 <meta name="theme-color" content="#2b2f36">
 <link rel="stylesheet" href="./css/app.css">
 </head>
@@ -37,6 +37,23 @@
       <button id="reportDownloadBtn" type="button">下載 .txt</button>
       <button id="reportCloseBtn" type="button">關閉</button>
     </div>
+  </div>
+
+  <!-- 出圖預覽框：出圖後顯示成品圖（iOS 下載唔可靠嗰陣長撳圖片儲存），平時隱藏 -->
+  <div id="imageBox">
+    <div class="reportTitle" id="imageTitle">出圖預覽</div>
+    <img id="imagePreview" alt="出圖預覽">
+    <div class="reportBtns">
+      <button id="imageDownloadBtn" type="button">下載 PNG</button>
+      <button id="imageCloseBtn" type="button">關閉</button>
+    </div>
+  </div>
+
+  <!-- 全螢幕預覽遮罩：預覽嗰陣先出（body.previewing 控制），成塊都係
+       退出區——撳任意位返編輯畫面；右上角有鏡頭名＋退出掣 -->
+  <div id="previewOverlay">
+    <div id="previewBar"><span id="previewName"></span><button id="previewExitBtn" type="button">退出預覽</button></div>
+    <div id="previewHint">撳任意位退出</div>
   </div>
 
   <!-- 揀中工具列：揀中物件／人物先出（edit-panel 控制顯隱同內容）；
@@ -87,6 +104,11 @@
     <span class="spacer"></span>
     <label class="filebtn">揀場景 JSON<input id="fileInput" type="file" accept=".json,application/json" hidden></label>
     <button id="resetBtn" type="button">回到示範場景</button>
+    <button id="cleanPngBtn" type="button">出乾淨圖</button>
+    <button id="commImgBtn" type="button">出通訊圖</button>
+    <button id="contactSheetBtn" type="button">出總覽圖</button>
+    <button id="previewBtn" type="button">全螢幕預覽</button>
+    <span id="outputStatus"></span>
     <button id="diagDownloadBtn" type="button">下載診斷報告</button>
     <button id="diagShowBtn" type="button">顯示報告全文</button>
     <span id="diagStatus"></span>

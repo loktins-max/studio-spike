@@ -305,6 +305,21 @@ export function createEditorLayer(deps) {
       deps.onDirty();
     },
 
+    // 出圖專用：暫時收起揀選標示（光環＋亮邊＋名牌），出完圖叫返
+    // showSelectionVisuals 還原。靜圖輸出唔可以有編輯標示，但光環係
+    // 場景入面嘅真 mesh、亮邊係材質狀態——由擁有標示嘅呢層負責收起
+    // 同還原，唔好等輸出層伸手入嚟改（佢唔知邊啲材質改過）。
+    hideSelectionVisuals() {
+      ring.visible = false;
+      clearHighlight();
+      labelEl.style.display = 'none';
+    },
+    showSelectionVisuals() {
+      const node = selectedId ? entityNodes.get(selectedId) : null;
+      if (node) applyHighlight(node);
+      deps.onDirty(); // 光環顯隱同名牌由下一幀 updateOverlay 對返
+    },
+
     // 名牌定位：主程式每幀畫完嗌一次（updateHud 嗰條路），
     // 將揀中實體嘅頭頂位置投影返去螢幕座標擺個名牌。
     updateOverlay() {

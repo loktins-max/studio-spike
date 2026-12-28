@@ -93,6 +93,22 @@ function composeReport({ title, state }) {
       state.scene.objects + ' 件；人物 ' + state.scene.characters + ' 位；鏡頭 ' +
       state.scene.cameras + ' 部'
     : '目前場景：未載入');
+  // 儲存狀態（Inori 事件 2026-12-28 後加）：自動儲存失敗嗰陣，要有
+  // 真錯誤名／訊息＋配額估計先隔空斷到症；得 app 自己估嗰句冇用。
+  const st = state.storage;
+  if (st) {
+    lines.push('儲存狀態：最近一次自動儲存' + st.lastSave +
+      (st.sceneBytes > 0 ? '（場景 JSON 約 ' + st.sceneBytes + ' bytes）' : ''));
+    if (st.lastErrorName) {
+      lines.push('最近儲存錯誤：' + st.lastErrorName + '：' + st.lastErrorMessage +
+        '（連續失敗 ' + st.consecutiveFailures + ' 次）');
+    }
+    lines.push('瀏覽器儲存配額：' + (st.estimate
+      ? '已用約 ' + st.estimate.usage + ' bytes／配額約 ' + st.estimate.quota + ' bytes'
+      : '未取得'));
+  } else {
+    lines.push('儲存狀態：未取得（主程式未完成初始化）');
+  }
   lines.push('開機記錄：' + (bootLog.join(' ＞ ') || '冇'));
   lines.push('錯誤記錄：' + (bootErrors.length ? bootErrors.join('；') : '未有'));
   return lines.join('\n');
@@ -135,20 +151,24 @@ function reportFilename() {
     '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '.txt';
 }
 
-function downloadTextFile(text) {
-  // 個 <a> 要入 DOM 先 click、延遲先 revokeObjectURL（即刻 revoke 喺
-  // Safari 可能令下載靜靜失敗）；成段包 try/catch，失敗 return false。
+// 通用 blob 下載（診斷文字檔同輸出層嘅 PNG 共用同一套做法）：
+// 個 <a> 要入 DOM 先 click、延遲先 revokeObjectURL（即刻 revoke 喺
+// Safari 可能令下載靜靜失敗）；成段包 try/catch，失敗 return false。
+export function downloadBlobFile(blob, filename) {
   try {
-    const blob = new Blob([text], { type: 'text/plain' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = reportFilename();
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     return true;
   } catch { return false; }
+}
+
+function downloadTextFile(text) {
+  return downloadBlobFile(new Blob([text], { type: 'text/plain' }), reportFilename());
 }
 
 function showReportBox(text) {

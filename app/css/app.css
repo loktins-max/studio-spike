@@ -58,6 +58,37 @@ body { display: flex; align-items: center; justify-content: center; overflow: hi
 #reportBox button { min-height: 48px; padding: 10px 14px; border-radius: 8px;
   border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }
 
+/* 出圖狀態字：撳完出圖掣之後喺控制列講返結果（同診斷狀態字同一套） */
+#outputStatus { font-size: 12px; color: #b9bec7; }
+
+/* 出圖預覽框：同診斷報告框同一套視覺（置中大面板）；張圖等比縮入框內，
+   iOS 下載失敗嗰陣長撳張圖就存到（輸出層會同時嘗試下載） */
+#imageBox { position: fixed; inset: 6% 5%; z-index: 30; display: none; flex-direction: column;
+  background: #2b2f36; border: 1px solid #454b54; border-radius: 10px; padding: 14px; }
+#imageBox .reportTitle { font-size: 14px; margin-bottom: 8px; }
+#imagePreview { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #14161a;
+  border: 1px solid #454b54; border-radius: 8px; }
+#imageBox .reportBtns { display: flex; gap: 8px; margin-top: 10px; }
+#imageBox button { min-height: 48px; padding: 10px 14px; border-radius: 8px;
+  border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }
+
+/* 全螢幕預覽：遮罩平時隱藏；body.previewing 嗰陣出嚟（成塊係退出區）
+   ＋收起晒編輯 UI，淨返鏡頭畫面。安全框／格線係鏡頭層用 inline style
+   開嘅，要 !important 先壓得住——預覽要乾淨畫面，唔要嗰啲線。 */
+#previewOverlay { position: fixed; inset: 0; z-index: 25; display: none; cursor: pointer; }
+body.previewing #previewOverlay { display: block; }
+#previewBar { position: absolute; top: max(10px, env(safe-area-inset-top)); right: 10px;
+  display: flex; gap: 10px; align-items: center; background: #2b2f36;
+  border: 1px solid #454b54; border-radius: 8px; padding: 6px 6px 6px 12px; font-size: 14px; }
+#previewBar button { min-height: 48px; padding: 10px 14px; border-radius: 8px;
+  border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }
+#previewHint { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+  font-size: 12px; color: #b9bec7; background: rgba(43,47,54,.85);
+  padding: 4px 10px; border-radius: 6px; }
+body.previewing #controls, body.previewing #hud, body.previewing #versionStamp,
+body.previewing #editBar, body.previewing #selLabel, body.previewing .sheetPanel,
+body.previewing #safeFrame, body.previewing #gridLines { display: none !important; }
+
 /* 揀中名牌：浮喺揀中物件頭頂（位置由編輯層投影計），accent 橙底白字 */
 #selLabel { position: fixed; z-index: 11; display: none; pointer-events: none;
   transform: translate(-50%, -100%); background: #d97b29; color: #fff;
