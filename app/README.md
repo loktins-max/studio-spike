@@ -31,6 +31,34 @@ DPR 影響；Three 對 render target 唔做 sRGB 轉換，輸出層用 LUT
 撳任意位／Esc 退出，視角同揀選原樣還原。出圖同預覽都唔改資料、
 唔入 undo、唔觸發自動儲存。
 
+**階段 2 第二塊（v0.6.0-stage2）**：場景庫＋版本紀錄＋匯出 JSON
+（新檔 `js/scene-library.js`＋`js/library-panel.js`）。場景庫：多個
+命名場景存 IndexedDB（同自動儲存同一個庫、另一套 key）——清單連
+最後修改時間、最近使用排序；開啟／新增／複製／改名／刪除齊全，
+切換場景之前會先落實目前場景（寫唔入就取消切換，唔好唔見嘢）；
+刪除係軟刪除，入「最近刪除」還原得返，徹底刪除要再撳一次先真刪；
+刪目前場景會先自動切去另一個先刪。版本紀錄：每個場景可手動
+「存一個版本」（連自填標籤），回復版本之前會自動存返目前狀態做
+一個版本，回復本身亦經編輯通路入 undo——兩重保障，唔會回復到
+冇咗現行狀態。匯出 JSON：目前場景一撳下載（schema v0.1 真源格式）
+＋全文框後備（iOS 下載唔可靠嗰陣全選複製）；匯入行返既有嗰條
+驗證先套用嘅路。儲存失敗退路：IndexedDB 寫唔入嗰陣（自動儲存
+失敗／場景庫初始化失敗），控制列上面出紅色警告條連「匯出 JSON」
+掣，俾用家即刻保住手頭場景，唔好靜靜唔見咗。
+
+**階段 2 第三塊（v0.7.0-stage2）**：人物姿勢 UI。「加入人物」面板
+揀基底即加人入場（8 個基底；成年男／女有真模型，其餘暫時佔位，
+面板有誠實註腳，真模型喺素材批次補）——加入／複製／刪除同物件
+嗰套共用編輯通路（忠實複製連姿勢／supportId／外觀，偏移 0.3 米）。
+揀中人物嗰陣工具列出姿勢掣組：一撳套用現有 10 個姿勢（骨骼旋轉
+數據；坐姿行返既有 supportId 座高邏輯，冇 supportId 用預設坐面
+高度 0.45 米）；仲有身高滑桿（0.9–1.1 倍微調）——行 schema v0.1
+本身有嘅人物 `heightScale` 欄，**冇改 schema**；郁嗰陣齋預覽
+（editor.heightScaleLive），鬆手先寫入，undo/redo 照跟。小朋友
+真模型同手持道具（電話／書／波）係素材缺口，唔喺呢塊，留素材
+批次。人物每加一個 +1 draw call：示範場景去到 4 個人物嗰陣 27，
+超預算 2，HUD 會出警告（同壓力場景嗰筆一樣照實記低）。
+
 編輯只喺自由視角生效（鏡頭視角唔改物件，跟 UX 模式紀律）；
 拖物件嗰陣 orbit 會停（落點認領分工，見 editor-layer 註解）。
 
@@ -57,14 +85,17 @@ python3 -m http.server 8000
 | `js/render-layer.js` | 渲染層：WebGL 探測＋renderer、燈光底盤、按需渲染迴圈、context 丟失／恢復、效能讀數；效能預算常數喺呢度 |
 | `js/camera-layer.js` | 鏡頭層：自由視角 orbit、場景攝影機（焦距／畫幅）、layout、安全框／格線、拖／捏合／滾輪；pointerdown 會先問編輯層認領（claimPointer），捏合開始會通知取消拖移 |
 | `js/scene-service.js` | 場景服務：載入示範場景、匯入文字 → 解析＋schema 驗證 → 預載 GLB 範本 → 原子套用；公開 validateData／applyData／rebuild；舊場景 dispose |
-| `js/scene-builder.js` | 場景砌圖：JSON → Three 物件樹（物件／人物／攝影機標記／環境）；真 GLB 行範本快取＋clone（共用資源 dispose 嗰陣跳過），未入庫素材跌返佔位；幼身物件附隱形點選代理；同 disposeSceneGraph |
-| `js/character-rig.js` | 人物骨骼：外觀換色（哨兵色 → appearance 五部位）＋10 個姿勢預設（骨骼旋轉數據）；骨名要剝走「.」先比對（GLTFLoader 會剝） |
-| `js/editor-layer.js` | 編輯層：raycast 揀選（真幾何優先、點選代理兜底；光環＋名牌，共用材質唔改亮邊）、地面平面拖移、旋轉即時預覽、輕點空地取消、捏合取消拖移；齋郁節點，唔掂資料真源；另有 hide/showSelectionVisuals 一對俾輸出層出圖／預覽嗰陣收起同還原揀選標示 |
+| `js/scene-builder.js` | 場景砌圖：JSON → Three 物件樹（物件／人物／攝影機標記／環境）；真 GLB 行範本快取＋clone（共用資源 dispose 嗰陣跳過），未入庫素材跌返佔位；幼身物件附隱形點選代理；同 disposeSceneGraph。v0.9.0 起鏡頭標記（機身＋錐）合併做一個網格＋共用材質，每部機恰好 1 draw call |
+| `js/character-rig.js` | 人物骨骼：外觀換色（哨兵色 → appearance 五部位）＋10 個姿勢預設（骨骼旋轉數據）＋POSE_IDS／POSE_LABEL 匯出俾工具列姿勢掣組用；骨名要剝走「.」先比對（GLTFLoader 會剝） |
+| `js/editor-layer.js` | 編輯層：raycast 揀選（真幾何優先、點選代理兜底；光環＋名牌，共用材質唔改亮邊）、地面平面拖移、旋轉／縮放／人物身高即時預覽、輕點空地取消、捏合取消拖移；齋郁節點，唔掂資料真源；另有 hide/showSelectionVisuals 一對俾輸出層出圖／預覽嗰陣收起同還原揀選標示。v0.9.0 起兼管鏡頭標記揀選／拖移（同實體互斥；拖移平面跟鏡頭自己高度、範圍 ±5.5 米俾「街外望入」；高度唔喺拖移度改，係鏡頭面板滑桿嘅事） |
 | `js/output-layer.js` | 輸出層：鏡頭靜圖輸出（乾淨圖／通訊圖／總覽圖——離屏 render target 擷取＋sRGB LUT＋2D 合成）＋全螢幕預覽（收起編輯 UI 淨睇鏡頭即時畫面）；只讀現況，唔改資料；掣自己接線（跟診斷層嗰套） |
-| `js/edit-panel.js` | 編輯面板：揀中工具列（名＋旋轉／縮放滑桿＋複製／鎖定／隱藏／刪除）、物件清單、加入物件面板（44 件目錄）、復原／重做掣、儲存狀態字；齋 DOM，改動經 callbacks 出去 |
+| `js/edit-panel.js` | 編輯面板：揀中工具列（名＋旋轉滑桿；物件出縮放滑桿、人物出身高滑桿＋姿勢掣組；複製／鎖定／隱藏／刪除兩邊共用）、物件清單、加入物件面板（44 件目錄）、加入人物面板（8 基底）、復原／重做掣、儲存狀態字；齋 DOM，改動經 callbacks 出去 |
+| `js/camera-panel.js` | 鏡頭面板（v0.9.0）：鏡頭工具列（改名／高度滑桿／位置 X・Z 數字／焦距滑桿＋快掣／畫幅掣／複製／刪除）＋控制列「加入鏡頭」掣；齋 DOM，改動經 callbacks 出去行主程式唯一通路。畫幅只出 schema 合法嗰三個（16:9／9:16／1:1）——4:3 要等 schema v0.2 |
+| `js/scene-library.js` | 場景庫服務：多場景索引／快照／版本紀錄（經 storage 通用 KV 存 IndexedDB）；落實目前場景、開啟／新增／複製／改名、軟刪除／還原／徹底刪除、存／回復／刪版本；寫入失敗帶真錯誤回傳，唔扮存好 |
+| `js/library-panel.js` | 場景庫面板：場景清單（名＋修改時間、目前嗰個標明）、開啟／新增／複製／改名（行內輸入）／刪除、版本紀錄（標籤輸入＋存版本、回復、刪除）、最近刪除（還原／徹底刪除）、匯出 JSON 掣；齋 DOM，改動經 callbacks 出去 |
 | `js/history.js` | 撤銷／重做：成份場景快照棧（上限 50），移／轉／刪／加／重置共用同一條路 |
-| `js/storage.js` | 本地儲存：IndexedDB 存目前場景一份（自動儲存／開機還原）；失敗回傳 false／null 唔 throw |
-| `js/asset-catalog.js` | 素材目錄：尺寸（有 GLB 嗰啲係實測值）、基底身高、顏色名、顯示名、GLB 對應表（OBJECT_GLB／CHARACTER_GLB） |
+| `js/storage.js` | 本地儲存：IndexedDB 存目前場景一份（自動儲存／開機還原）＋通用 KV 入口（getValue／putValue／removeValue）俾場景庫用；失敗回傳真錯誤（DOMException 名＋訊息）唔吞 |
+| `js/asset-catalog.js` | 素材目錄：尺寸（有 GLB 嗰啲係實測值）、基底身高、顏色名、顯示名、GLB 對應表（OBJECT_GLB／CHARACTER_GLB）、CHARACTER_BASES 基底清單（俾加入人物面板用） |
 | `../shared/scene-validator.js` | 共用驗證器（spike 同 app 共用）：schema v0.1 子集驗證，錯誤訊息人類睇得明 |
 | `vendor/three.module.js` | Three.js r160 本地副本（同 spike 嗰份逐 byte 相同；唔靠 CDN、版本釘死） |
 | `vendor/GLTFLoader.js`＋`vendor/utils/BufferGeometryUtils.js` | Three.js r160 官方 GLB 載入器（本地副本，載真素材用） |

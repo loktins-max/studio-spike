@@ -109,6 +109,17 @@ export const ASSET_LABEL = {
   partition: '間隔板', pillar: '柱', sign_blank: '空白招牌', rug: '地毯',
 };
 
+// 人物基底清單（順序同 schema characterBase enum 一致）＋中文顯示名：
+// 加入人物面板用。邊啲基底有真 GLB 睇 CHARACTER_GLB——冇嗰啲砌出嚟
+// 係佔位人物（身高跟 CHARACTER_HEIGHT，但比例係佔位嗰套，唔係真模型）。
+export const CHARACTER_BASES = ['adult_male', 'adult_female', 'young_adult_male',
+  'young_adult_female', 'elderly_male', 'elderly_female', 'boy', 'girl'];
+export const CHARACTER_LABEL = {
+  adult_male: '成年男', adult_female: '成年女', young_adult_male: '年輕男',
+  young_adult_female: '年輕女', elderly_male: '年長男', elderly_female: '年長女',
+  boy: '小男孩', girl: '小女孩',
+};
+
 // 人物基底身高（米）：成人約 1.7，小朋友係 8–10 歲身形
 export const CHARACTER_HEIGHT = {
   adult_male: 1.75, adult_female: 1.65, young_adult_male: 1.72, young_adult_female: 1.62,

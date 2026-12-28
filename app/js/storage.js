@@ -108,6 +108,60 @@ export function createSceneStorage() {
         return null;
       }
     },
+    // ---------- 通用 KV 入口（場景庫用，2026-12-28 階段 2 第二塊） ----------
+    // 場景庫（scene-library）要喺同一個 store 入面存索引／各場景快照／
+    // 版本紀錄，key 由嗰層定。呢三個函數係俾佢用嘅原語：回傳格式同
+    // save() 一致（{ ok: true, value? } 或者 { ok: false, errorName,
+    // errorMessage }），失敗帶真錯誤，唔好學舊版 load() 咁吞咗返 null
+    // ——分唔清「冇呢條 key」同「讀唔到」嗰陣，上層冇得斷症。
+    // save()/load() 係自動儲存專用路徑，唔經呢度、唔好改去行呢度
+    // （自動儲存錯誤處理係另一條線啱啱修好，唔好撞車）。
+    async getValue(key) {
+      try {
+        const conn = await db();
+        const tx = conn.transaction(STORE_NAME, 'readonly');
+        const value = await requestDone(tx.objectStore(STORE_NAME).get(key));
+        lastError = null;
+        return { ok: true, value: value === undefined ? null : value };
+      } catch (e) {
+        lastError = describeError(e);
+        return { ok: false, ...lastError };
+      }
+    },
+    async putValue(key, value) {
+      try {
+        const conn = await db();
+        const tx = conn.transaction(STORE_NAME, 'readwrite');
+        const txDone = transactionDone(tx);
+        txDone.catch(() => {}); // 同 save() 一樣：防雙重 reject 漏出未處理拒絕
+        await Promise.all([
+          requestDone(tx.objectStore(STORE_NAME).put(value, key)),
+          txDone, // 等埋 transaction 完成先算寫好，防 abort 回滾假成功
+        ]);
+        lastError = null;
+        return { ok: true };
+      } catch (e) {
+        lastError = describeError(e);
+        return { ok: false, ...lastError };
+      }
+    },
+    async removeValue(key) {
+      try {
+        const conn = await db();
+        const tx = conn.transaction(STORE_NAME, 'readwrite');
+        const txDone = transactionDone(tx);
+        txDone.catch(() => {});
+        await Promise.all([
+          requestDone(tx.objectStore(STORE_NAME).delete(key)),
+          txDone,
+        ]);
+        lastError = null;
+        return { ok: true };
+      } catch (e) {
+        lastError = describeError(e);
+        return { ok: false, ...lastError };
+      }
+    },
     // 最近一次儲存層失敗嘅真錯誤（冇失敗過／上次成功回傳 null）
     lastError() { return lastError; },
   };

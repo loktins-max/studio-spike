@@ -22,6 +22,9 @@
   <div id="selLabel"></div>
   <!-- 版本標記：右上角細字，內容由診斷層讀 version.js 填入（唯一出處） -->
   <div id="versionStamp"></div>
+  <!-- 俯視小地圖：視錐層嘅 2D canvas（平面睇物件佔位＋每部機視錐足跡）；
+       只喺自由視角＋視錐開關開住嗰陣出（視錐層 syncVisibility 控制） -->
+  <canvas id="minimap" width="168" height="168"></canvas>
   <div id="err"></div>
   <div id="ctxLost">
     圖形畫面（WebGL）中途丟失咗——多數係手機記憶體壓力或者切換 app 引致。
@@ -58,8 +61,9 @@
 
   <!-- 揀中工具列：揀中物件／人物先出（edit-panel 控制顯隱同內容）；
        位置喺控制列正上方（bottom 由 main.js 嘅 doLayout 計）。
-       旋轉／縮放滑桿同複製掣只對物件出（人物冇 scale 欄、複製留返
-       人物嗰塊）；鎖定／隱藏開關物件同人物都有（schema 兩邊都有欄）。 -->
+       縮放滑桿只對物件出（跟物件 scale 欄）；身高滑桿＋姿勢掣組
+       只對人物出（身高跟人物 heightScale 欄、姿勢跟 pose 欄）；
+       複製／鎖定／隱藏／刪除兩邊都有（schema 兩邊都有齊欄）。 -->
   <div id="editBar">
     <span id="selName"></span>
     <label class="sliderLabel" for="rotSlider">旋轉</label>
@@ -68,11 +72,41 @@
     <label class="sliderLabel" id="scaleLabel" for="scaleSlider">縮放</label>
     <input id="scaleSlider" type="range" min="0.5" max="2" step="0.05" value="1">
     <span id="scaleVal">1.00×</span>
+    <label class="sliderLabel" id="heightLabel" for="heightSlider">身高</label>
+    <input id="heightSlider" type="range" min="0.9" max="1.1" step="0.01" value="1">
+    <span id="heightVal">1.00×</span>
+    <span id="poseGroup"><span class="sliderLabel">姿勢</span><span id="poseBtns"></span></span>
     <span id="lockNote">已鎖定，唔郁得</span>
     <button id="duplicateBtn" type="button">複製</button>
     <button id="lockBtn" type="button">鎖定</button>
     <button id="hideBtn" type="button">隱藏</button>
     <button id="deleteBtn" type="button">刪除</button>
+  </div>
+
+  <!-- 鏡頭工具列：揀中一部鏡頭先出（camera-panel 控制顯隱同內容；
+       同 #editBar 互斥，唔會同時出）；位置同 editBar 一樣喺控制列
+       正上方（bottom 由 main.js 嘅 doLayout 計）。
+       高度滑桿改 position.y（街外望入嗰種高低角度靠佢）；焦距鬆手
+       先寫入（視錐／出圖跟資料即時重計）；畫幅一撳即寫入，只出
+       schema 合法嗰三個（16:9／9:16／1:1）。 -->
+  <div id="camBar">
+    <span class="barTitle">鏡頭</span>
+    <input id="camNameInput" type="text" aria-label="鏡頭名稱">
+    <label class="sliderLabel" for="camHeightSlider">高度</label>
+    <input id="camHeightSlider" type="range" min="0.2" max="3" step="0.05" value="1.6">
+    <span id="camHeightVal">1.60 米</span>
+    <label class="sliderLabel" for="camPosX">位置 X</label>
+    <input id="camPosX" type="number" step="0.1" min="-5.5" max="5.5" value="0">
+    <label class="sliderLabel" for="camPosZ">Z</label>
+    <input id="camPosZ" type="number" step="0.1" min="-5.5" max="5.5" value="0">
+    <label class="sliderLabel" for="camFocalSlider">焦距</label>
+    <input id="camFocalSlider" type="range" min="14" max="135" step="1" value="35">
+    <span id="camFocalVal">35mm</span>
+    <span id="camFocalPresets"></span>
+    <span class="sliderLabel">畫幅</span>
+    <span id="camAspectBtns"></span>
+    <button id="camDuplicateBtn" type="button">複製</button>
+    <button id="camDeleteBtn" type="button">刪除</button>
   </div>
 
   <!-- 物件清單面板：底部 sheet，最多 40% 螢幕高；撳行即揀嗰件 -->
@@ -93,13 +127,72 @@
     <div id="addGrid"></div>
   </div>
 
+  <!-- 加入人物面板：8 個基底，一撳即加（企立姿勢、場景中心附近、自動揀中）。
+       得成年男女有真模型，其他基底（包括小朋友）暫時係佔位人物——
+       面板入面有註明，唔好扮有真模型 -->
+  <div id="addCharPanel" class="sheetPanel">
+    <div class="panelHead">
+      <span>加入人物（揀一個基底即加）</span>
+      <button id="addCharCloseBtn" type="button">關閉</button>
+    </div>
+    <div id="addCharGrid"></div>
+    <div class="panelNote">成年男／成年女有真模型；其他基底（包括小朋友）暫時係佔位人物，真模型喺素材批次補。</div>
+  </div>
+
+  <!-- 場景庫面板：多個命名場景＋版本紀錄（library-panel 控制）；
+       刪除係軟刪除，入「最近刪除」還原得返，徹底刪除要再撳一次 -->
+  <div id="libraryPanel" class="sheetPanel">
+    <div class="panelHead">
+      <span>場景庫</span>
+      <button id="libraryCloseBtn" type="button">關閉</button>
+    </div>
+    <div class="libBody">
+      <div class="libCurrentRow">目前場景：<span id="libCurrentName">（未有）</span></div>
+      <div class="libBtnRow">
+        <button id="libExportBtn" type="button">匯出 JSON</button>
+        <button id="libNewSceneBtn" type="button">新增場景</button>
+      </div>
+      <div id="sceneList"></div>
+      <div class="libHead">版本紀錄（目前場景）</div>
+      <div class="libBtnRow">
+        <input id="versionLabelInput" type="text" placeholder="版本標籤（可留空）">
+        <button id="libSaveVersionBtn" type="button">存一個版本</button>
+      </div>
+      <div id="versionList"></div>
+      <div id="trashSection">
+        <div class="libHead">最近刪除（還原得返；徹底刪除先真刪）</div>
+        <div id="trashList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 場景 JSON 框：匯出嗰陣顯示全文（iOS 下載唔可靠嗰陣嘅後備路，
+       跟診斷報告框同一套），平時隱藏 -->
+  <div id="jsonBox">
+    <div class="reportTitle">場景 JSON（下載 .json，或者全選複製全文）</div>
+    <textarea id="jsonText" readonly></textarea>
+    <div class="reportBtns">
+      <button id="jsonDownloadBtn" type="button">下載 .json</button>
+      <button id="jsonCloseBtn" type="button">關閉</button>
+    </div>
+  </div>
+
   <div id="controls">
+    <!-- 儲存失敗警告條：平時隱藏；IndexedDB 寫唔入嗰陣出嚟（成行），
+         俾用家即刻匯出 JSON 保住手頭場景，唔好靜靜唔見咗 -->
+    <div id="storageWarn">
+      <span>⚠ 儲存失敗：呢部裝置／瀏覽器而家寫唔入本地儲存，手頭場景未必存得低——即刻匯出 JSON 保住佢。</span>
+      <button id="storageWarnExportBtn" type="button">匯出 JSON</button>
+    </div>
     <span id="sceneName"></span>
     <span id="viewBtns"></span>
+    <button id="addCamBtn" type="button">加入鏡頭</button>
     <button id="undoBtn" type="button">復原</button>
     <button id="redoBtn" type="button">重做</button>
     <button id="listBtn" type="button">物件清單</button>
     <button id="addBtn" type="button">加入物件</button>
+    <button id="addCharBtn" type="button">加入人物</button>
+    <button id="libraryBtn" type="button">場景庫</button>
     <span id="saveState">已儲存</span>
     <span class="spacer"></span>
     <label class="filebtn">揀場景 JSON<input id="fileInput" type="file" accept=".json,application/json" hidden></label>
@@ -108,6 +201,7 @@
     <button id="commImgBtn" type="button">出通訊圖</button>
     <button id="contactSheetBtn" type="button">出總覽圖</button>
     <button id="previewBtn" type="button">全螢幕預覽</button>
+    <button id="frustumBtn" type="button" class="active">視錐顯示</button>
     <span id="outputStatus"></span>
     <button id="diagDownloadBtn" type="button">下載診斷報告</button>
     <button id="diagShowBtn" type="button">顯示報告全文</button>

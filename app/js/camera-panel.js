@@ -1,0 +1,158 @@
+// 攝影棚編輯器 — 鏡頭面板（camera-panel）
+//
+// 職責：鏡頭編輯嘅 DOM 介面（階段 2 第五塊）——
+//   鏡頭工具列（#camBar，揀中一部鏡頭先出，喺控制列上面）：改名、
+//     高度滑桿、位置 X／Z 數字輸入、焦距滑桿＋常用焦距快掣、
+//     畫幅掣組、複製／刪除；
+//   控制列嘅「加入鏡頭」掣。
+// 呢版只管顯示同收用家輸入：所有實際改動全部經 callbacks 交返
+// main.js 行唯一通路（clone → 驗證 → 原子套用 → undo → 自動儲存），
+// 唔好喺呢度直接改場景資料。
+//
+// 同其他滑桿一致嘅規矩：
+//   高度滑桿：input = 郁緊（齋搬標記節點預覽）、change = 鬆手寫入。
+//   焦距滑桿：input 嗰陣淨係更新數字顯示——焦距嘅畫面效果（視錐／
+//     鏡頭視角）跟資料行，預覽要嚟就係成套重砌，唔值得逐格做；
+//     鬆手 commit 一落實，視錐、出圖、預覽即刻跟住變（共用鏡頭層
+//     嗰條 fovFromFocal 公式，唔會各計各）。呢點同旋轉／高度嗰種
+//     「節點即時預覽」唔同，係有意嘅取捨，唔好當漏做。
+//   畫幅掣：同姿勢掣一樣，一撳即寫入（離散揀，冇「郁緊」狀態）。
+//     畫幅只出 schema v0.1 合法嗰三個（16:9／9:16／1:1）——4:3
+//     唔喺 schema enum 入面，要加要行 schema 升版，唔喺呢塊範圍。
+//
+// UX 規矩（mobile_app_ux）：掣最少 48px 高兼有文字標籤；刪除唔使
+// 確認對話框（undo 係安全網）；得返一部鏡頭嗰陣刪除掣 disable
+// （至少留一部，main 嗰邊都會再擋一次）。
+// 焦距滑桿範圍：常用鏡頭段（schema 本身收 8–300，滑桿俾 14–135 呢段
+// 實際排戲用開嘅；要極端值行場景 JSON 改，唔好拉到滑桿兩頭都係廢位）
+export const FOCAL_MIN = 14;
+export const FOCAL_MAX = 135;
+export const FOCAL_PRESETS = [24, 35, 50, 85];
+// 畫幅預設（schema v0.1 aspectRatio enum 原班，順序跟用得多排先）
+export const ASPECT_PRESETS = ['16:9', '9:16', '1:1'];
+// 高度滑桿範圍：0.2 米（貼地低角度）到 3 米（高過牆頭望入嚟）
+export const HEIGHT_MIN = 0.2;
+export const HEIGHT_MAX = 3;
+
+// callbacks：onAddCamera()、onRename(name)、
+//   onHeightLive(y)／onHeightCommit(y)、
+//   onPositionCommit(x, z)（數字輸入改完一次過交）、
+//   onFocalCommit(mm)、onAspect(ratio)、
+//   onDuplicate()、onDelete()、
+//   onLayoutChange()（工具列出／收，主程式要重計畫布大細）
+export function createCameraPanel(callbacks) {
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    camBar: $('camBar'), nameInput: $('camNameInput'),
+    heightSlider: $('camHeightSlider'), heightVal: $('camHeightVal'),
+    posX: $('camPosX'), posZ: $('camPosZ'),
+    focalSlider: $('camFocalSlider'), focalVal: $('camFocalVal'),
+    focalPresets: $('camFocalPresets'), aspectBtns: $('camAspectBtns'),
+    duplicateBtn: $('camDuplicateBtn'), deleteBtn: $('camDeleteBtn'),
+  };
+
+  let barWasVisible = false;
+
+  // ---------- 常用焦距快掣（砌一次） ----------
+  FOCAL_PRESETS.forEach((mm) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.focal = String(mm);
+    b.textContent = mm + 'mm';
+    b.addEventListener('click', () => callbacks.onFocalCommit(mm));
+    els.focalPresets.appendChild(b);
+  });
+
+  // ---------- 畫幅掣組（砌一次） ----------
+  const aspectBtnByRatio = new Map();
+  ASPECT_PRESETS.forEach((ratio) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.aspect = ratio;
+    b.textContent = ratio;
+    b.addEventListener('click', () => callbacks.onAspect(ratio));
+    els.aspectBtns.appendChild(b);
+    aspectBtnByRatio.set(ratio, b);
+  });
+
+  // ---------- 控制列：加入鏡頭 ----------
+  $('addCamBtn').addEventListener('click', () => callbacks.onAddCamera());
+
+  // ---------- 改名：輸入完（change）先寫入，逐字打嗰陣唔好下下入 undo ----------
+  els.nameInput.addEventListener('change', () => {
+    callbacks.onRename(els.nameInput.value);
+  });
+
+  // ---------- 高度滑桿：input 齋預覽（搬標記），change 先寫入 ----------
+  const formatHeight = (v) => Number(v).toFixed(2) + ' 米';
+  els.heightSlider.addEventListener('input', () => {
+    els.heightVal.textContent = formatHeight(els.heightSlider.value);
+    callbacks.onHeightLive(Number(els.heightSlider.value));
+  });
+  els.heightSlider.addEventListener('change', () => {
+    callbacks.onHeightCommit(Number(els.heightSlider.value));
+  });
+
+  // ---------- 位置數字輸入：改完（change）一次過交 x／z ----------
+  // 打字中途唔好郁場景；change 先至夾返範圍兼寫入。夾嘅範圍同
+  // 編輯層拖鏡頭嗰個 CAM_LIMIT 一致（±5.5 米，俾企出房外望入嚟）。
+  const clampCamPos = (v) => Math.max(-5.5, Math.min(5.5, v));
+  function commitPositionFromInputs() {
+    const x = Number(els.posX.value), z = Number(els.posZ.value);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return; // 打到一半係空／唔係數字就唔好寫
+    callbacks.onPositionCommit(clampCamPos(x), clampCamPos(z));
+  }
+  els.posX.addEventListener('change', commitPositionFromInputs);
+  els.posZ.addEventListener('change', commitPositionFromInputs);
+
+  // ---------- 焦距滑桿：input 淨更新顯示，change 先寫入（理由見檔頭） ----------
+  const formatFocal = (v) => Math.round(Number(v)) + 'mm';
+  els.focalSlider.addEventListener('input', () => {
+    els.focalVal.textContent = formatFocal(els.focalSlider.value);
+  });
+  els.focalSlider.addEventListener('change', () => {
+    callbacks.onFocalCommit(Math.round(Number(els.focalSlider.value)));
+  });
+
+  // ---------- 複製／刪除 ----------
+  els.duplicateBtn.addEventListener('click', () => callbacks.onDuplicate());
+  els.deleteBtn.addEventListener('click', () => callbacks.onDelete());
+
+  return {
+    // 鏡頭揀選或者場景一變就叫：工具列跟返揀中嗰部機嘅現值。
+    // 用家打緊字嗰啲輸入（改名／位置）唔好俾 refresh 蓋過——
+    // 嗰啲欄位係「改完先交」，refresh 蓋咗會食咗佢打緊嘅嘢。
+    refresh(data, selectedCameraId, { canDelete } = {}) {
+      const cam = data && selectedCameraId
+        ? (data.cameras || []).find((c) => c.id === selectedCameraId) || null
+        : null;
+      const visible = !!cam;
+      els.camBar.style.display = visible ? 'flex' : 'none';
+      if (visible) {
+        const typing = (el) => document.activeElement === el;
+        if (!typing(els.nameInput)) els.nameInput.value = cam.name || cam.id;
+        const y = cam.position.y || 0;
+        els.heightSlider.value = String(Math.max(HEIGHT_MIN, Math.min(HEIGHT_MAX, y)));
+        els.heightVal.textContent = formatHeight(y);
+        if (!typing(els.posX)) els.posX.value = String(cam.position.x);
+        if (!typing(els.posZ)) els.posZ.value = String(cam.position.z);
+        const focal = cam.focalLengthMm || 35;
+        els.focalSlider.value = String(Math.max(FOCAL_MIN, Math.min(FOCAL_MAX, focal)));
+        els.focalVal.textContent = formatFocal(focal);
+        // 而家嗰個畫幅加 .active；焦距快掣如果啱值都標埋
+        aspectBtnByRatio.forEach((btn, ratio) => {
+          btn.classList.toggle('active', ratio === (cam.aspectRatio || '16:9'));
+        });
+        els.focalPresets.querySelectorAll('button').forEach((btn) => {
+          btn.classList.toggle('active', Number(btn.dataset.focal) === focal);
+        });
+        // 至少留一部：得返一部嗰陣刪除掣 disable，唔好撳落去先知唔得
+        els.deleteBtn.disabled = !canDelete;
+      }
+      if (visible !== barWasVisible) {
+        barWasVisible = visible;
+        callbacks.onLayoutChange(); // 工具列出／收會改變可用高度，主程式要重計
+      }
+    },
+  };
+}

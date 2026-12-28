@@ -8,6 +8,11 @@
 //     直接郁 Three 節點出即時反應，鬆手先經 onMoveCommit 交返主程式
 //     寫入場景資料——驗證／undo／自動儲存全部喺嗰邊做，呢層唔掂真源。
 //   旋轉預覽：滑桿郁嗰陣直接轉節點（rotateLive），鬆手先 commit。
+//   鏡頭揀選／拖移（階段 2 第五塊）：攝影機標記都俾揀俾拖——同實體
+//     揀選互斥（揀咗鏡頭就冇實體揀選，反之亦然），共用同一隻光環＋
+//     名牌。拖鏡頭只郁 x／z（平面跟返鏡頭自己高度），高度 y 由鏡頭
+//     面板滑桿改，唔喺拖移度混埋。落實一樣係鬆手先經 callback 交返
+//     主程式行唯一通路，呢層唔掂真源。
 //
 // 同 orbit 嘅分工（點樣唔打架，NOTES 有記）：
 //   鏡頭層 pointerdown 嗰陣會先經 claimPointer 問呢層——落點喺物件
@@ -28,7 +33,9 @@ import { rotY } from './scene-builder.js';
 import { ASSET_SIZE, CHARACTER_HEIGHT } from './asset-catalog.js';
 
 const TAP_SLOP_PX = 6;    // 鬆手嗰陣郁動少過呢個距離當輕點，唔當拖移
-const FLOOR_LIMIT = 2.9;  // 拖移夾喺場地範圍內（地面 6×6 米，留返少少邊）
+const FLOOR_LIMIT = 2.9;  // 實體拖移夾喺場地範圍內（地面 6×6 米，留返少少邊）
+const CAM_LIMIT = 5.5;    // 鏡頭拖移範圍：俾企出間房喺街外望入嚟（地面得 6 米
+                          // 闊，鏡頭企位唔受地面限制；schema vec3 本身冇範圍）
 const HIGHLIGHT_EMISSIVE = 0x7a3c0d; // 揀中亮邊：深橙（同 accent 橙同系，又唔會遮晒原色）
 const RING_COLOR = 0xd97b29;         // 地面光環：同 app accent 橙一致
 
@@ -39,17 +46,22 @@ const RING_COLOR = 0xd97b29;         // 地面光環：同 app accent 橙一致
 //   getCamera()（名牌投影要用目前渲染緊嗰部鏡頭）
 //   isEditViewActive()（係咪自由視角——唔係就唔編輯）
 //   onDirty()（畫面有變 → 通知渲染層）
-//   onSelectChange(idOrNull)（揀選變咗，俾主程式同步面板）
+//   onSelectChange(idOrNull)（實體揀選變咗，俾主程式同步面板）
 //   onMoveCommit(id, x, z)（拖移鬆手：交返主程式寫入資料；回傳 Promise<boolean>，
 //     失敗嗰陣主程式會 rebuild 還原畫面，呢層唔使自己還原）
+//   onCameraSelectChange(idOrNull)（鏡頭揀選變咗，俾主程式同步鏡頭面板）
+//   onCameraMoveCommit(id, x, z)（鏡頭拖移鬆手：同 onMoveCommit 同一條路，
+//     y 唔喺度郁——高度係面板滑桿嘅事）
 export function createEditorLayer(deps) {
   const { canvas, threeScene, labelEl } = deps;
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
 
-  let sceneData = null;        // 目前場景 JSON（查實體資料用，唯讀）
+  let sceneData = null;        // 目前場景 JSON（查實體／鏡頭資料用，唯讀）
   let entityNodes = new Map(); // id → Three 節點（只含物件＋人物，唔含攝影機標記）
+  let cameraNodes = new Map(); // id → Three 節點（攝影機標記，同實體分開裝）
   let selectedId = null;
+  let selectedCameraId = null; // 鏡頭揀選：同 selectedId 互斥，唔會同時有值
   let highlightedMats = [];    // 俾亮邊改過 emissive 嘅材質（連原值），取消揀選嗰陣還原
 
   // ---------- 地面光環（常駐一個，揀中先顯示） ----------
@@ -77,6 +89,11 @@ export function createEditorLayer(deps) {
   function isLocked(id) {
     const ent = entityOf(id);
     return !!(ent && ent.data.locked);
+  }
+  // 鏡頭查表：回傳場景 JSON 入面嗰部機嘅資料（唯讀），冇就 null
+  function cameraOf(id) {
+    if (!sceneData || !id) return null;
+    return (sceneData.cameras || []).find((c) => c.id === id) || null;
   }
   // 光環半徑：物件跟佔位尺寸闊／深較大嗰邊，人物用固定腳下半徑。
   // scaleOverride 係縮放滑桿預覽嗰陣用（資料未寫入，半徑要跟預覽值行）
@@ -118,6 +135,25 @@ export function createEditorLayer(deps) {
     });
   }
   function refreshSelectionVisual() {
+    // 鏡頭揀選行先（同實體互斥，唔會兩邊同時有值）：光環落喺標記
+    // 腳下（地面），半徑固定；名牌寫鏡頭名。標記材質係共用嘅，
+    // applyHighlight 會自己跳過 sharedMat，所以鏡頭冇亮邊，靠
+    // 光環＋名牌兩樣標示（同 GLB 實體嗰個取捨一致）。
+    if (selectedCameraId) {
+      const camNode = cameraNodes.get(selectedCameraId);
+      const cam = cameraOf(selectedCameraId);
+      if (!camNode || !cam) {
+        ring.visible = false;
+        labelEl.style.display = 'none';
+        return;
+      }
+      ring.scale.setScalar(0.34 + 0.12);
+      ring.position.x = camNode.position.x;
+      ring.position.z = camNode.position.z;
+      ring.visible = deps.isEditViewActive();
+      labelEl.textContent = cam.name || cam.id;
+      return;
+    }
     const node = selectedId ? entityNodes.get(selectedId) : null;
     const ent = selectedId ? entityOf(selectedId) : null;
     if (!node || !ent) {
@@ -135,12 +171,32 @@ export function createEditorLayer(deps) {
   }
 
   function setSelection(id, { notify = true } = {}) {
+    // 揀實體嗰陣鏡頭揀選要讓路（互斥）：有值先清，兼通知面板收起
+    if (selectedCameraId !== null) {
+      selectedCameraId = null;
+      if (notify && deps.onCameraSelectChange) deps.onCameraSelectChange(null);
+    }
     if (selectedId === id) { refreshSelectionVisual(); return; }
     clearHighlight();
     selectedId = id;
     refreshSelectionVisual();
     deps.onDirty();
     if (notify) deps.onSelectChange(id);
+  }
+
+  // 揀鏡頭（撳標記／入鏡頭視角／面板路徑共用）：實體揀選讓路（互斥）
+  function selectCamera(id, { notify = true } = {}) {
+    if (id !== null && !cameraOf(id)) id = null; // 唔存在嘅機唔好揀
+    if (selectedId !== null) {
+      clearHighlight();
+      selectedId = null;
+      if (notify) deps.onSelectChange(null);
+    }
+    if (selectedCameraId === id) { refreshSelectionVisual(); return; }
+    selectedCameraId = id;
+    refreshSelectionVisual();
+    deps.onDirty();
+    if (notify && deps.onCameraSelectChange) deps.onCameraSelectChange(id);
   }
 
   // ---------- 揀選（raycast） ----------
@@ -168,8 +224,26 @@ export function createEditorLayer(deps) {
     return null;
   }
 
+  // 揀鏡頭標記：同實體分開射（實體優先，喺 claimPointer 度排先後）；
+  // 命中子 mesh 就沿父鏈爬返去標記 group（group 先有 sceneId）。
+  function pickCameraAt(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    ndc.set(((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, deps.getCamera());
+    const hits = raycaster.intersectObjects([...cameraNodes.values()], true);
+    for (const hit of hits) {
+      let node = hit.object;
+      while (node && !cameraNodes.has(node.userData.sceneId || '')) node = node.parent;
+      if (node && node.userData.sceneId) return { id: node.userData.sceneId, node };
+    }
+    return null;
+  }
+
   // ---------- 拖移狀態 ----------
   let drag = null;        // { pointerId, id, node, planeY, offsetX, offsetZ, startX, startY, moved }
+  let camDrag = null;     // 鏡頭版拖移狀態（形狀同 drag 一樣，落實行另一條 callback）
   let tapCandidate = null; // { pointerId, x, y }：落喺空地嘅 pointerdown，等鬆手分輕點定 orbit 拖
   const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const planeHit = new THREE.Vector3();
@@ -184,16 +258,20 @@ export function createEditorLayer(deps) {
   }
 
   function onWindowPointerMove(e) {
-    if (!drag || e.pointerId !== drag.pointerId) return;
-    const p = planePoint(e.clientX, e.clientY, drag.planeY);
+    // 實體拖同鏡頭拖共用同一套平面數學，邊個進行中就行邊個
+    const active = (drag && e.pointerId === drag.pointerId) ? drag
+      : (camDrag && e.pointerId === camDrag.pointerId) ? camDrag : null;
+    if (!active) return;
+    const p = planePoint(e.clientX, e.clientY, active.planeY);
     if (!p) return;
-    if (Math.abs(e.clientX - drag.startClientX) > TAP_SLOP_PX ||
-        Math.abs(e.clientY - drag.startClientY) > TAP_SLOP_PX) drag.moved = true;
+    if (Math.abs(e.clientX - active.startClientX) > TAP_SLOP_PX ||
+        Math.abs(e.clientY - active.startClientY) > TAP_SLOP_PX) active.moved = true;
     // 只郁 x／z：y 永遠係資料原值（拖移平面本身就喺嗰個高度），唔會拖到物件離地或者沉落去
-    drag.node.position.x = THREE.MathUtils.clamp(p.x - drag.offsetX, -FLOOR_LIMIT, FLOOR_LIMIT);
-    drag.node.position.z = THREE.MathUtils.clamp(p.z - drag.offsetZ, -FLOOR_LIMIT, FLOOR_LIMIT);
-    ring.position.x = drag.node.position.x;
-    ring.position.z = drag.node.position.z;
+    const limit = active === camDrag ? CAM_LIMIT : FLOOR_LIMIT; // 鏡頭企位唔受地面限制（街外望入）
+    active.node.position.x = THREE.MathUtils.clamp(p.x - active.offsetX, -limit, limit);
+    active.node.position.z = THREE.MathUtils.clamp(p.z - active.offsetZ, -limit, limit);
+    ring.position.x = active.node.position.x;
+    ring.position.z = active.node.position.z;
     deps.onDirty(); // 拖移期間逐個 move 標 dirty —— 按需渲染之下等於連續出幀
   }
 
@@ -202,7 +280,16 @@ export function createEditorLayer(deps) {
       const moved = Math.abs(e.clientX - tapCandidate.x) > TAP_SLOP_PX ||
         Math.abs(e.clientY - tapCandidate.y) > TAP_SLOP_PX;
       tapCandidate = null;
-      if (!moved) setSelection(null); // 輕點空地先取消；拖空地轉鏡頭嗰種唔好誤取消
+      if (!moved) setSelection(null); // 輕點空地先取消（setSelection 會連鏡頭揀選一齊清）；拖空地轉鏡頭嗰種唔好誤取消
+    }
+    if (camDrag && e.pointerId === camDrag.pointerId) {
+      const finished = camDrag;
+      camDrag = null;
+      if (finished.moved && deps.onCameraMoveCommit) {
+        deps.onCameraMoveCommit(finished.id, finished.node.position.x, finished.node.position.z);
+      }
+      deps.onDirty();
+      return;
     }
     if (!drag || e.pointerId !== drag.pointerId) return;
     const finished = drag;
@@ -230,17 +317,19 @@ export function createEditorLayer(deps) {
     refreshScene({ group, data }) {
       sceneData = data;
       entityNodes = new Map();
+      cameraNodes = new Map();
       if (group) {
         group.children.forEach((child) => {
           // 場景組嘅直接子節點入面，有 sceneId 嘅係物件／人物／攝影機標記；
-          // 攝影機標記冇 label（砌圖嗰陣冇俾），用呢樣分開，標記唔俾揀嚟拖
-          if (child.userData.sceneId && child.userData.label) {
-            entityNodes.set(child.userData.sceneId, child);
-          }
+          // 攝影機標記冇 label（砌圖嗰陣冇俾），用呢樣分開裝去鏡頭表
+          if (!child.userData.sceneId) return;
+          if (child.userData.label) entityNodes.set(child.userData.sceneId, child);
+          else if (cameraOf(child.userData.sceneId)) cameraNodes.set(child.userData.sceneId, child);
         });
       }
       clearHighlight(); // 舊節點已經 dispose 咗，唔好再掂佢哋啲材質
       if (selectedId && !entityOf(selectedId)) selectedId = null;
+      if (selectedCameraId && !cameraOf(selectedCameraId)) selectedCameraId = null;
       refreshSelectionVisual();
       deps.onDirty();
     },
@@ -252,8 +341,26 @@ export function createEditorLayer(deps) {
       if (!deps.isEditViewActive() || e.isPrimary === false) return false;
       const hit = pickAt(e.clientX, e.clientY);
       if (!hit) {
-        tapCandidate = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
-        return false;
+        // 實體冇中就試鏡頭標記（實體優先：標記細件，唔好搶咗物件嘅拖）
+        const camHit = pickCameraAt(e.clientX, e.clientY);
+        if (!camHit) {
+          tapCandidate = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+          return false;
+        }
+        tapCandidate = null;
+        selectCamera(camHit.id);
+        const cam = cameraOf(camHit.id);
+        const planeY = cam ? (cam.position.y || 0) : 0; // 拖移平面跟返鏡頭自己高度，標記唔會俾拖到沉落地面
+        const p = planePoint(e.clientX, e.clientY, planeY);
+        camDrag = {
+          pointerId: e.pointerId, id: camHit.id, node: camHit.node, planeY,
+          offsetX: p ? p.x - camHit.node.position.x : 0,
+          offsetZ: p ? p.z - camHit.node.position.z : 0,
+          startClientX: e.clientX, startClientY: e.clientY,
+          startNodeX: camHit.node.position.x, startNodeZ: camHit.node.position.z,
+          moved: false,
+        };
+        return true;
       }
       tapCandidate = null;
       setSelection(hit.id);
@@ -274,17 +381,32 @@ export function createEditorLayer(deps) {
 
     // 捏合開始（鏡頭層通知）：取消進行中嘅拖移，節點還原去拖之前嘅位。
     cancelDrag() {
-      if (!drag) return;
-      drag.node.position.x = drag.startNodeX;
-      drag.node.position.z = drag.startNodeZ;
-      ring.position.x = drag.startNodeX;
-      ring.position.z = drag.startNodeZ;
+      const active = drag || camDrag;
+      if (!active) return;
+      active.node.position.x = active.startNodeX;
+      active.node.position.z = active.startNodeZ;
+      ring.position.x = active.startNodeX;
+      ring.position.z = active.startNodeZ;
       drag = null;
+      camDrag = null;
       deps.onDirty();
     },
 
     // 俾面板／清單嗰邊揀選（同點 3D 同一條路）
     selectById(id) { setSelection(id); },
+
+    // 鏡頭揀選（俾視角掣／鏡頭面板嗰邊用；同點標記同一條路）
+    selectCameraById(id) { selectCamera(id); },
+    getSelectedCameraId() { return selectedCameraId; },
+
+    // 高度滑桿郁緊嗰陣嘅即時預覽：齋搬標記節點去新高度，唔寫資料
+    //（鬆手先 commit）。x／z 跟返而家節點位置，唔好同拖移打架。
+    cameraHeightLive(y) {
+      const node = selectedCameraId ? cameraNodes.get(selectedCameraId) : null;
+      if (!node) return;
+      node.position.y = y;
+      deps.onDirty();
+    },
 
     // 旋轉滑桿郁緊嗰陣嘅即時預覽：直接轉節點，唔寫資料（鬆手先 commit）
     rotateLive(deg) {
@@ -302,6 +424,20 @@ export function createEditorLayer(deps) {
       if (!node || !ent || ent.kind !== 'object') return;
       node.scale.setScalar(scale);
       ring.scale.setScalar(footprintRadius(ent, scale) + 0.12);
+      deps.onDirty();
+    },
+
+    // 身高滑桿郁緊嗰陣嘅即時預覽：人物節點齋拉高／壓矮（scale.y），
+    // 唔寫資料（鬆手先 commit）。跟砌圖層 buildRigCharacterNode 嘅
+    // 套用方式一致（真人物本身就係 group.scale.y = heightScale）；
+    // 佔位人物砌圖嗰陣係按身高計段落比例，預覽齋拉 scale.y 頭部闊度
+    // 唔跟住變——預覽同落實重砌之間可能有輕微出入，落實嗰份先係真。
+    // 腳下光環唔使跟：身高唔影響企位半徑。
+    heightScaleLive(scale) {
+      const node = selectedId ? entityNodes.get(selectedId) : null;
+      const ent = selectedId ? entityOf(selectedId) : null;
+      if (!node || !ent || ent.kind !== 'character') return;
+      node.scale.y = scale;
       deps.onDirty();
     },
 
@@ -323,6 +459,25 @@ export function createEditorLayer(deps) {
     // 名牌定位：主程式每幀畫完嗌一次（updateHud 嗰條路），
     // 將揀中實體嘅頭頂位置投影返去螢幕座標擺個名牌。
     updateOverlay() {
+      // 鏡頭揀選：名牌浮喺標記上面（標記本身細，+0.35 米夠位）
+      if (selectedCameraId) {
+        const camNode = cameraNodes.get(selectedCameraId);
+        if (!camNode || !deps.isEditViewActive()) {
+          labelEl.style.display = 'none';
+          ring.visible = false;
+          return;
+        }
+        ring.visible = true;
+        const rect = canvas.getBoundingClientRect();
+        const v = new THREE.Vector3(
+          camNode.position.x, camNode.position.y + 0.35, camNode.position.z);
+        v.project(deps.getCamera());
+        if (v.z > 1) { labelEl.style.display = 'none'; return; }
+        labelEl.style.display = 'block';
+        labelEl.style.left = (rect.left + (v.x * 0.5 + 0.5) * rect.width) + 'px';
+        labelEl.style.top = (rect.top + (-v.y * 0.5 + 0.5) * rect.height) + 'px';
+        return;
+      }
       const node = selectedId ? entityNodes.get(selectedId) : null;
       const ent = selectedId ? entityOf(selectedId) : null;
       if (!node || !ent || !deps.isEditViewActive()) {
@@ -349,6 +504,19 @@ export function createEditorLayer(deps) {
       if (!node || !ent) return null;
       const rect = canvas.getBoundingClientRect();
       const v = new THREE.Vector3(node.position.x, (ent.data.position.y || 0) + topHeight(ent) / 2, node.position.z);
+      v.project(deps.getCamera());
+      return {
+        x: rect.left + (v.x * 0.5 + 0.5) * rect.width,
+        y: rect.top + (-v.y * 0.5 + 0.5) * rect.height,
+      };
+    },
+
+    // 測試／除錯用：鏡頭標記中心投影去螢幕 client 座標（同 screenPointOf 同一套）
+    cameraScreenPointOf(id) {
+      const node = cameraNodes.get(id);
+      if (!node) return null;
+      const rect = canvas.getBoundingClientRect();
+      const v = new THREE.Vector3(node.position.x, node.position.y + 0.05, node.position.z);
       v.project(deps.getCamera());
       return {
         x: rect.left + (v.x * 0.5 + 0.5) * rect.width,

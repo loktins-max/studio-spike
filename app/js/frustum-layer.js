@@ -1,0 +1,398 @@
+// 攝影棚編輯器 — 視錐層（frustum-layer）
+//
+// 職責：喺編輯場景（自由視角）入面畫出每部攝影機「照到邊」——
+// 半透明視錐（錐體＋邊線），形狀跟返嗰部機嘅畫幅比例同焦距（視場角）
+// 即時計出嚟。呢個係 Ryo 本人提出嘅需求（「個 cam 可唔可以顯示到
+// 射出嘅範圍、照到嘅範圍？我哋個版本都有顯示到個射出角度」），
+// Inori 補充細節：揀中高亮、焦距畫幅更新要跟、睇到咩入鏡／出框／
+// 俾牆擋住；同一個 chunk 順手做埋俯視小地圖（2D canvas，唔開多個
+// WebGL pass）。
+//
+// 設計決定（寫明，唔好當冇講）：
+//   1. 視錐長度：去到嗰部機嘅對準目標距離 ×1.25（睇埋主體後面少少
+//      背景覆蓋），夾喺 2–7 米之間（房間 6×6 米尺度，唔好射出界）。
+//   2. 遮擋點處理（兩重）：
+//      a. 逐角截斷：視錐四隻角各射一條 raycast，第一件撞到嘅場景
+//         物件（牆／傢俬／人物）就喺嗰度停（×0.98 唔好貼面）——
+//         幾何本身唔會穿牆，唔同角可以停喺唔同深度（例如左角俾
+//         牆擋、右角去到老遠），遠端面因此可以唔係平面，砌嗰陣
+//         拆兩個三角形就得。
+//      b. 畫面遮擋：填充同邊線材質都開 depthTest（唔寫 depth）——
+//         畫面角度上，近處實物會遮住後面嘅視錐部分，唔會透出嚟。
+//      老實講埋：畫面正中穿過幼身障礙物（角與角之間）嗰種情況，
+//      逐角截斷截唔到，要靠 (b) 喺畫面度遮返——兩重加埋先夠。
+//   3. 高亮邊部：「揀中」喺呢個 app 冇鏡頭版揀選（編輯揀選只對
+//      物件／人物），最接近嘅現有概念係「最近入過去睇嗰部鏡頭」
+//      （視角掣撳過嗰部，鏡頭層有記低）；未睇過任何機就用場景
+//      JSON 嘅 activeCameraId，再冇就第一部。高亮用 accent 橙
+//      （vertex colors，見決定 5），同攝影機標記同一隻色系。
+//   4. 顯隱規則：視錐係編輯輔助，只喺自由視角出。鏡頭視角／出圖
+//      擷取／全螢幕預覽嗰陣要隱藏——跟攝影機標記同一條路：鏡頭層
+//      getRenderCamera() 每幀（同每次擷取）都會嗌 onViewApplied，
+//      呢層嗰陣按目前視角同步 group.visible，唔靠人手記狀態。
+//   5. 效能：全部視錐合併做 2 個 mesh（一個填充＋一組邊線，
+//      高亮靠 vertex colors 分——橙 vs 藍，唔開多份材質），
+//      唔理幾多部機都係 +2 draw calls（示範場景自由視角
+//      20→22，喺 ≤25 預算入面；分開高亮／普通兩組材質要 +4，
+//      會食埋多人物場景嘅預算頭寸，所以唔咁做）。重砌只喺場景
+//      套用／高亮轉換嗰陣行（唔係逐幀），raycast 每部機 4 條
+//      射線，成本可忽略。俯視小地圖係 2D canvas 靜態重畫
+//      （場景變先重畫），零 WebGL 開銷。
+//   6. 總開關：控制列「視錐顯示」掣，預設開（呢個功能係俾排戲
+//      睇覆蓋範圍用，開 app 就要用，唔好收埋）；關咗連小地圖一齊收。
+//
+// 呢層唔改場景資料、唔入 undo、唔觸發自動儲存——純顯示。
+import * as THREE from '../vendor/three.module.js';
+import { posOf, resolveTarget } from './scene-builder.js';
+import { fovFromFocal, aspectOf } from './camera-layer.js';
+import { ASSET_SIZE } from './asset-catalog.js';
+
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const LENGTH_PAST_TARGET = 1.25; // 視錐去到目標距離嘅倍數
+const LENGTH_MIN = 2;            // 最短（米）：近景機都睇到個範圍形狀
+const LENGTH_MAX = 7;            // 最長（米）：房間對角都唔好射出界太遠
+const HIT_PULLBACK = 0.98;       // 截斷位唔好貼正障礙物表面（留 2%）
+const LENGTH_FLOOR = 0.15;       // 截斷下限：部機貼住障礙物嗰陣視錐唔好塌成一點
+
+// 角嘅符號順序（右、上）：右上→右下→左下→左上（繞一圈，砌面用）
+const CORNER_SIGNS = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
+
+// deps：threeScene（渲染層場景本體）、cameraLayer、getSceneGroup
+// （攞目前場景物件樹嚟 raycast）、getCamMarkers（raycast 要避開
+// 攝影機標記自己）、onDirty、minimapEl（俯視小地圖 canvas，可選）
+export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, getCamMarkers, onDirty, minimapEl }) {
+  const group = new THREE.Group();
+  group.name = 'frustumLayer';
+  threeScene.add(group);
+
+  // 共用材質（全層兩隻）：高亮／普通靠 vertex colors 分（見檔頭
+  // 決定 5）——未高亮冷藍、高亮 accent 橙（同攝影機標記／揀選環
+  // 同一色系）；不透明度全體一致，靠顏色深淺分主次。
+  const COLOR_NORMAL = [0.45, 0.65, 0.85];
+  const COLOR_HI = [1.0, 0.58, 0.16];
+  const fillMat = new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 0.16,
+    depthWrite: false, side: THREE.FrontSide,
+  });
+  // 唔用 DoubleSide 嘅原因（實測，micro-test 對照）：Three r160 對
+  // 「透明＋DoubleSide」會行兩遍（一遍背面、一遍正面，保透明排序），
+  // 一個 fill mesh 即刻變 2 draw calls／雙倍三角形。視錐三角形嘅
+  // 卷向本身一致向外（角序右上→右下→左下→左上繞視線方向），
+  // FrontSide 一遍就畫得齊，慳返 1 call 俾多人物場景用。
+  const lineMat = new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false,
+  });
+
+  let enabled = true;      // 總開關（預設開，理由見檔頭）
+  let sceneData = null;    // 目前場景 JSON
+  let builtHighlightId = null; // 而家砌緊嗰版嘅高亮係邊部（轉咗要重砌）
+  let entries = new Map(); // camId → 計算結果（debug／小地圖共用）
+  const raycaster = new THREE.Raycaster();
+
+  // ---------- 幾何計算 ----------
+
+  // 高亮係邊部：最近睇過嗰部 → 場景 activeCameraId → 第一部
+  function highlightIdFor(data) {
+    if (!data || !data.cameras.length) return null;
+    const last = cameraLayer.getLastShotId();
+    if (last && data.cameras.some((c) => c.id === last)) return last;
+    if (data.activeCameraId && data.cameras.some((c) => c.id === data.activeCameraId)) {
+      return data.activeCameraId;
+    }
+    return data.cameras[0].id;
+  }
+
+  // raycast 目標清單：場景入面全部 mesh，但唔包攝影機標記自己
+  // （部機企正喺標記入面，唔避開就會一射即中自己）。
+  function collectOccluders() {
+    const root = getSceneGroup();
+    if (!root) return [];
+    // 重要：raycast 靠各 mesh 嘅 matrixWorld，新場景啱啱砌好未渲染過
+    // 嗰陣 matrixWorld 仲係 identity——唔先逼更新，射線會撞到未搬位
+    // 嘅「原點版」牆同地板（實測頭兩隻角撞落 z=0 平面）。成棵樹
+    // 逼更新一次，幾十個節點，成本可忽略。
+    root.updateMatrixWorld(true);
+    const markerSet = new Set(getCamMarkers() || []);
+    const meshes = [];
+    root.traverse((node) => {
+      if (!node.isMesh) return;
+      let n = node;
+      while (n && n !== root) {
+        if (markerSet.has(n)) return; // 喺標記入面，成件跳過
+        n = n.parent;
+      }
+      meshes.push(node);
+    });
+    return meshes;
+  }
+
+  // 計一部機嘅視錐：回傳 { apex, corners[4], fullDistances[4],
+  // hitDistances[4]（null=冇撞到）, length, fovDeg }
+  function computeFrustum(cam, data, occluders) {
+    const apex = posOf(cam.position);
+    const target = resolveTarget(data, cam);
+    const fwd = target.clone().sub(apex);
+    const distToTarget = fwd.length() || 1;
+    fwd.normalize();
+    const length = THREE.MathUtils.clamp(
+      distToTarget * LENGTH_PAST_TARGET, LENGTH_MIN, LENGTH_MAX);
+    const fovDeg = fovFromFocal(cam.focalLengthMm || 35, cam.aspectRatio);
+    const tanV = Math.tan(fovDeg * Math.PI / 360);
+    const tanH = tanV * aspectOf(cam.aspectRatio);
+    // 視錐基底：forward／right／trueUp（望正上／正落嗰陣 right 退化，
+    // 用世界 X 軸做後備，唔好出 NaN）
+    let right = new THREE.Vector3().crossVectors(fwd, WORLD_UP);
+    if (right.lengthSq() < 1e-6) right = new THREE.Vector3(1, 0, 0);
+    right.normalize();
+    const trueUp = new THREE.Vector3().crossVectors(right, fwd);
+
+    const corners = [];
+    const fullDistances = [];
+    const hitDistances = [];
+    const hitLabels = [];
+    CORNER_SIGNS.forEach(([sr, su]) => {
+      const full = apex.clone()
+        .addScaledVector(fwd, length)
+        .addScaledVector(right, sr * tanH * length)
+        .addScaledVector(trueUp, su * tanV * length);
+      const dir = full.clone().sub(apex);
+      const fullDist = dir.length();
+      dir.normalize();
+      // 逐角截斷：第一件障礙物喺邊，隻角就停喺邊（見檔頭決定 2a）
+      raycaster.set(apex, dir);
+      raycaster.far = fullDist;
+      const hits = raycaster.intersectObjects(occluders, false);
+      const hit = hits.length ? hits[0].distance : null;
+      const useDist = hit == null
+        ? fullDist
+        : Math.min(fullDist, Math.max(LENGTH_FLOOR, hit * HIT_PULLBACK));
+      corners.push(apex.clone().addScaledVector(dir, useDist));
+      fullDistances.push(fullDist);
+      hitDistances.push(hit);
+      // 命中物體描述（診斷／測試用：撞到邊件嘢要查得返，唔好估）
+      if (hits.length) {
+        const obj = hits[0].object;
+        const wp = new THREE.Vector3();
+        obj.getWorldPosition(wp);
+        hitLabels.push((obj.geometry ? obj.geometry.type : '?') + '@' +
+          wp.x.toFixed(2) + ',' + wp.y.toFixed(2) + ',' + wp.z.toFixed(2));
+      } else {
+        hitLabels.push(null);
+      }
+    });
+    return { apex, corners, fullDistances, hitDistances, hitLabels, length, fovDeg };
+  }
+
+  // 將一組視錐砌入 positions／colors／indices 陣列（fill 用）：
+  // 側面四個三角形（apex 連相鄰兩角）＋遠端兩個三角形（四角未必
+  // 共面——逐角截斷之後遠端係任意四邊形，拆對角線就得，
+  // DoubleSide 唔理卷向）。顏色成組同一隻（高亮定普通）。
+  // 回傳下一部機嘅頂點偏移。
+  function appendFill(positions, colors, indices, offset, e) {
+    const c = e.corners;
+    const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
+    positions.push(e.apex.x, e.apex.y, e.apex.z);
+    colors.push(...rgb);
+    c.forEach((p) => { positions.push(p.x, p.y, p.z); colors.push(...rgb); });
+    const a = offset, q = offset + 1;
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      indices.push(a, q + i, q + j); // 側面
+    }
+    indices.push(q, q + 2, q + 1, q, q + 3, q + 2); // 遠端（對角 0-2）
+    return offset + 5;
+  }
+  // 邊線：apex→四角（4 段）＋遠端四邊（4 段），顏色跟嗰部機
+  function appendEdges(positions, colors, e) {
+    const c = e.corners;
+    const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
+    for (let i = 0; i < 4; i++) {
+      positions.push(e.apex.x, e.apex.y, e.apex.z, c[i].x, c[i].y, c[i].z);
+      colors.push(...rgb, ...rgb);
+      const j = (i + 1) % 4;
+      positions.push(c[i].x, c[i].y, c[i].z, c[j].x, c[j].y, c[j].z);
+      colors.push(...rgb, ...rgb);
+    }
+  }
+
+  function disposeChildren() {
+    [...group.children].forEach((child) => {
+      group.remove(child);
+      if (child.geometry) child.geometry.dispose(); // 幾何係自己砌嘅，唔共用
+    });
+  }
+
+  // 重砌全部視錐（場景套用／高亮轉換嗰陣行）
+  function rebuild() {
+    disposeChildren();
+    entries = new Map();
+    builtHighlightId = null;
+    if (!sceneData || !sceneData.cameras.length) { drawMinimap(); return; }
+    const occluders = collectOccluders();
+    const hiId = highlightIdFor(sceneData);
+    builtHighlightId = hiId;
+    const fillPos = [], fillColors = [], fillIdx = [], edgePos = [], edgeColors = [];
+    sceneData.cameras.forEach((cam) => {
+      const e = computeFrustum(cam, sceneData, occluders);
+      e.highlighted = cam.id === hiId;
+      entries.set(cam.id, e);
+      appendFill(fillPos, fillColors, fillIdx, fillPos.length / 3, e);
+      appendEdges(edgePos, edgeColors, e);
+    });
+    if (fillPos.length) {
+      const fillGeo = new THREE.BufferGeometry();
+      fillGeo.setAttribute('position', new THREE.Float32BufferAttribute(fillPos, 3));
+      fillGeo.setAttribute('color', new THREE.Float32BufferAttribute(fillColors, 3));
+      fillGeo.setIndex(fillIdx);
+      const fill = new THREE.Mesh(fillGeo, fillMat);
+      fill.renderOrder = 5; // 喺實物之後畫，透明混合先啱次序
+      fill.frustumCulled = false; // 合併幾何橫跨成個場景，唔好俾包圍球誤殺
+      group.add(fill);
+      const edgeGeo = new THREE.BufferGeometry();
+      edgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(edgePos, 3));
+      edgeGeo.setAttribute('color', new THREE.Float32BufferAttribute(edgeColors, 3));
+      const edges = new THREE.LineSegments(edgeGeo, lineMat);
+      edges.renderOrder = 6;
+      edges.frustumCulled = false;
+      group.add(edges);
+    }
+    drawMinimap();
+    onDirty();
+  }
+
+  // ---------- 俯視小地圖（2D canvas 靜態重畫） ----------
+  // 平面圖：北（-Z，後牆嗰邊）向上；畫房間範圍、兩幅牆、物件平面
+  // 佔位（跟旋轉嘅長方形）、人物圓點、每部機嘅視錐平面足跡
+  // （apex＋四角投影去 XZ 按極角排序——截斷後嘅真足跡，唔係理想扇形）。
+  function drawMinimap() {
+    if (!minimapEl) return;
+    const ctx = minimapEl.getContext('2d');
+    const W = minimapEl.width, H = minimapEl.height, PAD = 10;
+    const scale = (W - PAD * 2) / 6; // 地面 6×6 米
+    const px = (x) => PAD + (x + 3) * scale;
+    const py = (z) => PAD + (z + 3) * scale;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#2b2f36';
+    ctx.fillRect(0, 0, W, H);
+    // 地面範圍
+    ctx.fillStyle = '#3d434c';
+    ctx.fillRect(px(-3), py(-3), 6 * scale, 6 * scale);
+    if (!sceneData) return;
+    // 牆（跟 scene-builder 嗰兩幅：後牆 z=-2 闊 5、左牆 x=-2.5 長 4）
+    ctx.strokeStyle = '#9aa1ab';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(px(-2.5), py(-2)); ctx.lineTo(px(2.5), py(-2));
+    ctx.moveTo(px(-2.5), py(-2)); ctx.lineTo(px(-2.5), py(2));
+    ctx.stroke();
+    // 物件平面佔位
+    (sceneData.objects || []).filter((o) => !o.hidden).forEach((o) => {
+      const size = ASSET_SIZE[o.assetId];
+      if (!size) return;
+      ctx.save();
+      ctx.translate(px(o.position.x), py(o.position.z));
+      ctx.rotate((o.rotationY || 0) * Math.PI / 180);
+      ctx.fillStyle = 'rgba(232,233,235,0.5)';
+      const w = size.w * (o.scale || 1) * scale, d = size.d * (o.scale || 1) * scale;
+      ctx.fillRect(-w / 2, -d / 2, w, d);
+      ctx.restore();
+    });
+    // 人物：圓點＋面向短線（面向向量 (-sinθ, cosθ)，同 schema 規格）
+    (sceneData.characters || []).filter((c) => !c.hidden).forEach((c) => {
+      const cx = px(c.position.x), cy = py(c.position.z);
+      const th = (c.rotationY || 0) * Math.PI / 180;
+      ctx.strokeStyle = '#ffd23f';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx - Math.sin(th) * 0.45 * scale, cy + Math.cos(th) * 0.45 * scale);
+      ctx.stroke();
+      ctx.fillStyle = '#ffd23f';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    // 視錐足跡＋鏡頭位
+    sceneData.cameras.forEach((cam) => {
+      const e = entries.get(cam.id);
+      if (!e) return;
+      const ax = px(e.apex.x), ay = py(e.apex.z);
+      const pts = e.corners.map((p) => {
+        const dx = p.x - e.apex.x, dz = p.z - e.apex.z;
+        return { x: px(p.x), y: py(p.z), ang: Math.atan2(dz, dx) };
+      }).sort((a, b) => a.ang - b.ang);
+      ctx.fillStyle = e.highlighted ? 'rgba(217,123,41,0.35)' : 'rgba(127,178,217,0.25)';
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      pts.forEach((p) => ctx.lineTo(p.x, p.y));
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = e.highlighted ? '#ffa04d' : '#7fb2d9';
+      ctx.beginPath();
+      ctx.arc(ax, ay, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // ---------- 顯隱同步 ----------
+  // 鏡頭層每次 getRenderCamera（主迴圈每一幀＋出圖擷取每一張）都嗌
+  // 一次：視錐只喺「總開關開＋自由視角」嗰陣出——鏡頭視角、出圖、
+  // 預覽（預覽行鏡頭視角）自動隱藏，唔使輸出層逐處記得收。
+  // 順手檢查高亮有冇轉（用家睇完另一部機返嚟自由視角）：轉咗就重砌。
+  function syncVisibility() {
+    if (sceneData && builtHighlightId !== highlightIdFor(sceneData)) rebuild();
+    const show = enabled && !!sceneData && cameraLayer.getActiveView() === 'free';
+    if (group.visible !== show) { group.visible = show; onDirty(); }
+    if (minimapEl) {
+      const want = show ? 'block' : 'none';
+      if (minimapEl.style.display !== want) minimapEl.style.display = want;
+    }
+  }
+
+  // ---------- 總開關掣（跟輸出層嗰套：邊個層嘅掣由邊個層自己接） ----------
+  const btn = document.getElementById('frustumBtn');
+  function syncBtn() { if (btn) btn.classList.toggle('active', enabled); }
+  if (btn) {
+    btn.addEventListener('click', () => {
+      enabled = !enabled;
+      syncBtn();
+      syncVisibility();
+      onDirty();
+    });
+  }
+  syncBtn();
+
+  return {
+    // 換場景／編輯落實嗰陣叫（main 嘅 onSceneChanged）：成批重砌
+    setScene(data) {
+      sceneData = data;
+      rebuild();
+      syncVisibility();
+    },
+    syncVisibility,
+    setEnabled(v) { enabled = !!v; syncBtn(); syncVisibility(); onDirty(); },
+    isEnabled() { return enabled; },
+    isVisible() { return group.visible; },
+    // 自動測試／除錯用：每部機嘅視錐計算結果（角係截斷後嘅真座標）
+    debugInfo() {
+      const out = {
+        enabled, visible: group.visible, highlightId: builtHighlightId,
+        meshCount: group.children.length, frustums: [],
+      };
+      entries.forEach((e, id) => {
+        out.frustums.push({
+          id,
+          highlighted: e.highlighted,
+          length: e.length,
+          fovDeg: e.fovDeg,
+          apex: { x: e.apex.x, y: e.apex.y, z: e.apex.z },
+          corners: e.corners.map((p) => ({ x: p.x, y: p.y, z: p.z })),
+          fullDistances: [...e.fullDistances],
+          hitDistances: [...e.hitDistances],
+          hitLabels: [...e.hitLabels],
+        });
+      });
+      return out;
+    },
+  };
+}

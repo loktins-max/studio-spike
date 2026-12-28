@@ -6,11 +6,15 @@
 //   場景服務（scene-service）：載入／驗證／套用場景 JSON（真源出入境）；
 //   編輯層（editor-layer）：揀選、拖移、旋轉預覽（齋郁節點，唔掂真源）；
 //   編輯面板（edit-panel）：工具列／物件清單／加入面板（齋 DOM）；
+//   鏡頭面板（camera-panel）：鏡頭工具列／加入鏡頭掣（齋 DOM）；鏡頭
+//     嘅改動（增刪改名／擺位／焦距／畫幅）同實體一樣行下面唯一通路；
 //   輸出層（output-layer）：鏡頭靜圖輸出（乾淨圖／通訊圖／總覽圖）
 //     ＋全螢幕預覽（階段 2）；只讀現況渲染，唔改資料、唔入 undo。
+//   視錐層（frustum-layer）：攝影機視錐＋俯視小地圖（階段 2）；
+//     純顯示，唔改資料、唔入 undo。
 //
 // 編輯嘅唯一通路喺呢度：任何改動（移／轉／縮放／刪／加／複製／
-// 鎖定／隱藏開關／undo／redo／重置）都係「clone 現況 → 改 clone →
+// 人物姿勢／身高／鎖定／隱藏開關／undo／redo／重置）都係「clone 現況 → 改 clone →
 // scene-service 驗證＋原子套用 → 記 undo → 自動儲存（存之前再
 // 驗證一次）」。編輯層同面板都唔准繞過呢條路直接改資料，唔係
 // 驗證同 undo 就會漏。
@@ -19,11 +23,15 @@ import { createCameraLayer } from './camera-layer.js';
 import { createSceneService } from './scene-service.js';
 import { createEditorLayer } from './editor-layer.js';
 import { createEditPanel } from './edit-panel.js';
+import { createCameraPanel } from './camera-panel.js';
 import { createOutputLayer } from './output-layer.js';
+import { createFrustumLayer } from './frustum-layer.js';
 import { createHistory } from './history.js';
 import { createSceneStorage } from './storage.js';
-import { ASSET_LABEL, ASSET_SIZE } from './asset-catalog.js';
-import { markBootStep, recordError, registerReportProvider, buildDiagnosticReport } from './diagnostics.js';
+import { createSceneLibrary } from './scene-library.js';
+import { createLibraryPanel } from './library-panel.js';
+import { ASSET_LABEL, ASSET_SIZE, CHARACTER_LABEL } from './asset-catalog.js';
+import { markBootStep, recordError, registerReportProvider, buildDiagnosticReport, downloadBlobFile } from './diagnostics.js';
 
 markBootStep('主模組開始執行');
 
@@ -36,8 +44,12 @@ const sceneNameEl = document.getElementById('sceneName');
 const viewBtnsEl = document.getElementById('viewBtns');
 const fileInputEl = document.getElementById('fileInput');
 const editBarEl = document.getElementById('editBar');
+const camBarEl = document.getElementById('camBar');
 const listPanelEl = document.getElementById('listPanel');
 const addPanelEl = document.getElementById('addPanel');
+const addCharPanelEl = document.getElementById('addCharPanel');
+const libraryPanelEl = document.getElementById('libraryPanel');
+const storageWarnEl = document.getElementById('storageWarn');
 
 function showError(msg) {
   errEl.style.display = 'block';
@@ -62,11 +74,16 @@ try {
 }
 markBootStep('WebGL 探測通過，renderer 已建立');
 
+// 視錐層喺鏡頭層之後先起得（要用鏡頭層查視角），但鏡頭層建立嗰陣
+// 就要俾 onViewApplied 鈎——用 let 預留，鈎入面 null 檢查；視錐層
+// 起好之後，第一次 getRenderCamera 先會真同步（嗰陣已經唔係 null）。
+let frustumLayer = null;
 const cameraLayer = createCameraLayer({
   stageEl,
   safeFrameEl: document.getElementById('safeFrame'),
   gridLinesEl: document.getElementById('gridLines'),
   onDirty: () => renderLayer.markDirty(),
+  onViewApplied: () => { if (frustumLayer) frustumLayer.syncVisibility(); },
 });
 
 // ---------- 場景服務（onSceneChanged 係所有層嘅同步點） ----------
@@ -75,6 +92,7 @@ const sceneService = createSceneService({
   onSceneChanged: (data, camMarkers) => {
     sceneNameEl.textContent = data.name + '（' + data.template + '）';
     cameraLayer.setScene(data, camMarkers);
+    if (frustumLayer) frustumLayer.setScene(data); // 視錐跟新場景重砌（焦距／畫幅／企位都喺資料度）
     makeViewButtons(data);
     editor.refreshScene({ group: sceneService.getGroup(), data });
     syncUi();
@@ -82,9 +100,25 @@ const sceneService = createSceneService({
   },
 });
 
+// ---------- 視錐層（階段 2 第四塊：攝影機覆蓋範圍顯示） ----------
+// 純顯示層：喺自由視角畫每部機嘅視錐（逐角 raycast 截斷，唔穿牆）
+// ＋俯視小地圖；唔改資料、唔入 undo。raycast 要攞場景物件樹同
+// 攝影機標記（避開自己），經 scene-service 嘅 getter 即時攞。
+frustumLayer = createFrustumLayer({
+  threeScene: renderLayer.scene,
+  cameraLayer,
+  getSceneGroup: () => sceneService.getGroup(),
+  getCamMarkers: () => sceneService.getCamMarkers(),
+  onDirty: () => renderLayer.markDirty(),
+  minimapEl: document.getElementById('minimap'),
+});
+
 // ---------- 編輯層＋記錄＋儲存 ----------
 const history = createHistory();
 const storage = createSceneStorage();
+// 場景庫（多場景＋版本紀錄）：同 storage 共用一個 IndexedDB，但行
+// 另一套 key；開機嗰陣先 init（要等第一份場景套用咗先有底稿起索引）
+const library = createSceneLibrary(storage);
 
 const editor = createEditorLayer({
   canvas: renderLayer.canvas,
@@ -96,6 +130,8 @@ const editor = createEditorLayer({
   onDirty: () => renderLayer.markDirty(),
   onSelectChange: () => syncUi(),
   onMoveCommit: (id, x, z) => { void commitMove(id, x, z); },
+  onCameraSelectChange: () => syncUi(),
+  onCameraMoveCommit: (id, x, z) => { void commitCameraMove(id, x, z); },
 });
 
 // 鏡頭層手勢接線：pointerdown 先問編輯層認唔認領（認領 = 拖物件，
@@ -109,18 +145,58 @@ cameraLayer.attachControls(renderLayer.canvas, {
 const panel = createEditPanel({
   onSelect: (id) => editor.selectById(id),
   onAdd: (assetId) => { void addObject(assetId); },
+  onAddCharacter: (base) => { void addCharacter(base); },
   onDelete: () => { void deleteSelected(); },
   onDuplicate: () => { void duplicateSelected(); },
   onRotateLive: (deg) => editor.rotateLive(deg),
   onRotateCommit: (deg) => { void commitRotate(deg); },
   onScaleLive: (scale) => editor.scaleLive(scale),
   onScaleCommit: (scale) => { void commitScale(scale); },
+  onHeightLive: (scale) => editor.heightScaleLive(scale),
+  onHeightCommit: (scale) => { void commitHeightScale(scale); },
+  onPose: (poseId) => { void commitPose(poseId); },
   onToggleLock: () => { void toggleSelectedFlag('locked'); },
   onToggleHidden: () => { void toggleSelectedFlag('hidden'); },
   onUndo: () => { void doUndo(); },
   onRedo: () => { void doRedo(); },
   onReset: () => { void doReset(); },
   onLayoutChange: () => doLayout(),
+  onPanelOpen: () => libraryPanel.close(), // 開清單／加入面板嗰陣閂埋場景庫面板（一 at a time）
+});
+
+// ---------- 鏡頭面板 ----------
+// 齋 DOM：鏡頭嘅增刪改名／擺位／參數全部經下面啲 action 行唯一通路，
+// 唔喺面板度繞過關卡。高度滑桿郁緊嗰陣齋搬標記（editor.cameraHeightLive）。
+const cameraPanel = createCameraPanel({
+  onAddCamera: () => { void addCamera(); },
+  onRename: (name) => { void renameSelectedCamera(name); },
+  onHeightLive: (y) => editor.cameraHeightLive(y),
+  onHeightCommit: (y) => { void commitSelectedCameraHeight(y); },
+  onPositionCommit: (x, z) => { void commitSelectedCameraPosition(x, z); },
+  onFocalCommit: (mm) => { void commitSelectedCameraFocal(mm); },
+  onAspect: (ratio) => { void commitSelectedCameraAspect(ratio); },
+  onDuplicate: () => { void duplicateSelectedCamera(); },
+  onDelete: () => { void deleteSelectedCamera(); },
+  onLayoutChange: () => doLayout(),
+});
+
+// ---------- 場景庫面板 ----------
+// 齋 DOM：實際讀寫經下面啲 action 行 scene-library＋scene-service，
+// 唔喺面板度繞過關卡（切換前落實、回復前自動存檔都喺 action 入面做）
+const libraryPanel = createLibraryPanel({
+  onOpen: (id) => { void switchToScene(id); },
+  onCreate: () => { void createLibraryScene(); },
+  onDuplicate: (id) => { void duplicateLibraryScene(id); },
+  onRename: (id, name) => { void renameLibraryScene(id, name); },
+  onTrash: (id) => { void trashLibraryScene(id); },
+  onRestoreTrashed: (id) => { void restoreTrashedScene(id); },
+  onPurge: (id) => { void purgeTrashedScene(id); },
+  onSaveVersion: (label) => { void saveSceneVersion(label); },
+  onRestoreVersion: (vid) => { void restoreSceneVersion(vid); },
+  onDeleteVersion: (vid) => { void deleteSceneVersion(vid); },
+  onExport: () => exportSceneJson(),
+  onLayoutChange: () => doLayout(),
+  onOpenPanel: () => panel.closePanels(), // 開場景庫嗰陣閂埋清單／加入面板
 });
 
 // ---------- 輸出層（階段 2：靜圖輸出＋全螢幕預覽） ----------
@@ -142,10 +218,14 @@ const outputLayer = createOutputLayer({
 
 // 面板（清單／工具列／undo 掣）同場景現況對齊——每次改動完都嗌一次
 function syncUi() {
-  panel.refresh(sceneService.getData(), editor.getSelectionId(), {
+  const data = sceneService.getData();
+  panel.refresh(data, editor.getSelectionId(), {
     canUndo: history.canUndo(),
     canRedo: history.canRedo(),
     isLocked: (id) => editor.isLocked(id),
+  });
+  cameraPanel.refresh(data, editor.getSelectedCameraId(), {
+    canDelete: !!data && (data.cameras || []).length > 1, // 至少留一部（deleteSelectedCamera 會再擋）
   });
 }
 
@@ -180,6 +260,155 @@ async function commitMove(id, x, z) {
   await commitEdit(newData);
 }
 
+// ---------- 鏡頭編輯（階段 2 第五塊：增刪改名／擺位／參數） ----------
+// 全部經 commitEdit 唯一通路（clone → 改 → 驗證＋原子套用 → undo →
+// 自動儲存），同實體編輯同一套關卡。鏡頭資料本身冇 locked 欄，
+// 唔使鎖定檢查。改完參數（焦距／畫幅／企位）嗰陣，視錐、出圖、
+// 預覽、安全框全部跟資料喺套用嗰刻重計——共用鏡頭層嗰條 FOV
+// 公式，唔會各計各（onSceneChanged 一次過同步晒各層）。
+async function mutateCamera(id, fn) {
+  const data = sceneService.getData();
+  if (!data || !id) return false;
+  const newData = structuredClone(data);
+  const cam = (newData.cameras || []).find((c) => c.id === id);
+  if (!cam) return false;
+  fn(cam, newData);
+  return commitEdit(newData);
+}
+
+// 拖鏡頭標記鬆手：x／z 寫入（y 唔郁——拖移平面跟返鏡頭自己高度，
+// 高度係面板滑桿嘅事，兩條路唔好混埋）
+async function commitCameraMove(id, x, z) {
+  await mutateCamera(id, (cam) => {
+    cam.position.x = round2(x);
+    cam.position.z = round2(z);
+  });
+}
+
+// 加入鏡頭：預設企位要「出得嚟即刻用得」——場景外圍一圈（跟加入
+// 物件嗰套螺旋，半徑 3 米、高度 1.6 米平視位），望住場景中心
+// （targetPoint (0,1,0)），35mm／16:9／安全框＋格線開。加完自動
+// 揀中，新嗰部即刻喺鏡頭工具列改得名、改得參數。
+async function addCamera() {
+  const data = sceneService.getData();
+  if (!data) return;
+  const taken = (x) => data.objects.some((o) => o.id === x) ||
+    data.characters.some((c) => c.id === x) || data.cameras.some((c) => c.id === x);
+  let n = data.cameras.length + 1;
+  let id = 'cam_' + n;
+  while (taken(id)) { n += 1; id = 'cam_' + n; }
+  const idx = data.cameras.length;
+  const angle = idx * 2.4, radius = 3.0;
+  const newCam = {
+    id,
+    name: '鏡頭' + n,
+    position: {
+      x: round2(Math.cos(angle) * radius),
+      y: 1.6,
+      z: round2(Math.sin(angle) * radius),
+    },
+    targetPoint: { x: 0, y: 1, z: 0 },
+    focalLengthMm: 35,
+    aspectRatio: '16:9',
+    angle: 'eye_level',
+    safeFrame: true,
+    gridLines: true,
+  };
+  const newData = structuredClone(data);
+  newData.cameras.push(newCam);
+  if (await commitEdit(newData)) editor.selectCameraById(id);
+}
+
+// 複製揀中鏡頭：忠實複製（焦距／畫幅／對準照跟），偏移 (0.4, 0.4)
+// 唔好疊正，新嗰部自動揀中
+async function duplicateSelectedCamera() {
+  const id = editor.getSelectedCameraId();
+  const data = sceneService.getData();
+  if (!id || !data) return;
+  const src = data.cameras.find((c) => c.id === id);
+  if (!src) return;
+  const taken = (x) => data.objects.some((o) => o.id === x) ||
+    data.characters.some((c) => c.id === x) || data.cameras.some((c) => c.id === x);
+  let newId = id + '_copy';
+  for (let k = 2; taken(newId); k += 1) newId = id + '_copy' + k;
+  const clampCam = (v) => Math.max(-5.5, Math.min(5.5, v)); // 同編輯層拖鏡頭範圍一致
+  const copy = structuredClone(src);
+  copy.id = newId;
+  copy.name = (src.name || src.id) + '（複本）';
+  copy.position = {
+    x: round2(clampCam(src.position.x + 0.4)),
+    y: src.position.y || 0,
+    z: round2(clampCam(src.position.z + 0.4)),
+  };
+  const newData = structuredClone(data);
+  newData.cameras.push(copy);
+  if (await commitEdit(newData)) editor.selectCameraById(newId);
+}
+
+// 刪除揀中鏡頭：至少留一部（得返一部嗰陣出聲唔刪，面板嗰邊亦已
+// disable）；刪咗嗰部係場景 activeCameraId 嗰陣，改指去剩下第一部，
+// 唔好留個懸空 id（視錐高亮嗰邊本身有 fallback，呢度再做實啲）。
+// 唔使確認對話框：undo 係安全網（同實體刪除一致）。
+async function deleteSelectedCamera() {
+  const id = editor.getSelectedCameraId();
+  const data = sceneService.getData();
+  if (!id || !data) return;
+  if ((data.cameras || []).length <= 1) {
+    showError('得返呢一部鏡頭，唔刪得——至少留一部鏡頭喺場景。');
+    return;
+  }
+  const newData = structuredClone(data);
+  newData.cameras = newData.cameras.filter((c) => c.id !== id);
+  if (newData.activeCameraId === id) {
+    newData.activeCameraId = newData.cameras[0] ? newData.cameras[0].id : undefined;
+    if (newData.activeCameraId === undefined) delete newData.activeCameraId;
+  }
+  await commitEdit(newData); // 揀選會喺套用後發現部機唔見咗而自動取消（editor.refreshScene 處理）
+}
+
+async function renameSelectedCamera(name) {
+  const id = editor.getSelectedCameraId();
+  if (!id) return;
+  const trimmed = String(name || '').trim();
+  if (!trimmed) {
+    showError('鏡頭名唔可以係空白，今次改名取消。');
+    syncUi(); // 面板輸入還原返現名，唔好留住個空白喺度
+    return;
+  }
+  await mutateCamera(id, (cam) => { cam.name = trimmed; });
+}
+
+// 高度滑桿鬆手：position.y 寫入（街外望入嗰種高低角度靠呢度改；
+// 拖移唔郁 y，兩條路分工喺 editor-layer 檔頭寫明）
+async function commitSelectedCameraHeight(y) {
+  await mutateCamera(editor.getSelectedCameraId(), (cam) => {
+    cam.position.y = round2(y);
+  });
+}
+
+// 位置數字輸入：x／z 一次過寫入（範圍喺面板嗰邊夾好，同拖鏡頭一致）
+async function commitSelectedCameraPosition(x, z) {
+  await mutateCamera(editor.getSelectedCameraId(), (cam) => {
+    cam.position.x = round2(x);
+    cam.position.z = round2(z);
+  });
+}
+
+// 焦距寫入：schema 收 8–300，面板滑桿俾 14–135＋快掣 24/35/50/85
+async function commitSelectedCameraFocal(mm) {
+  await mutateCamera(editor.getSelectedCameraId(), (cam) => {
+    cam.focalLengthMm = Math.round(mm);
+  });
+}
+
+// 畫幅寫入：一撳即落實（離散揀，同姿勢掣同一套）；值域由面板限制
+// 做 schema 合法嗰三個，驗證嗰關會再擋一次
+async function commitSelectedCameraAspect(ratio) {
+  await mutateCamera(editor.getSelectedCameraId(), (cam) => {
+    cam.aspectRatio = ratio;
+  });
+}
+
 async function commitRotate(deg) {
   const id = editor.getSelectionId();
   const data = sceneService.getData();
@@ -191,16 +420,18 @@ async function commitRotate(deg) {
   await commitEdit(newData);
 }
 
-// 複製揀中物件：原位偏移 0.3 米生一份（唔好疊正），id 唯一、
-// 新嗰份自動揀中。複本係忠實複製——scale／旋轉／鎖定／隱藏狀態
-// 照跟原物（鎖定咗嗰件複出嚟都係鎖定，用家喺新嗰份度解鎖就得）。
-// 只做物件：複製人物牽涉基底／姿勢，留返人物嗰塊（面板嗰邊
-// 人物揀選嗰陣根本唔出複製掣）。
+// 複製揀中實體（物件＋人物共用）：原位偏移 0.3 米生一份（唔好疊正），
+// id 唯一、新嗰份自動揀中。複本係忠實複製——scale／旋轉／鎖定／
+// 隱藏／姿勢／外觀／supportId 照跟原物（鎖定咗嗰件複出嚟都係鎖定，
+// 用家喺新嗰份度解鎖就得）。人物複本跟返 offset 之後同支撐物嘅
+// 水平對位靠用家自己拖返，supportId 只計坐面高度（砌圖層既有限制）。
 async function duplicateSelected() {
   const id = editor.getSelectionId();
   const data = sceneService.getData();
   if (!id || !data) return;
-  const src = data.objects.find((o) => o.id === id);
+  const srcObj = data.objects.find((o) => o.id === id);
+  const srcChar = srcObj ? null : data.characters.find((c) => c.id === id);
+  const src = srcObj || srcChar;
   if (!src) return;
   const taken = (x) => data.objects.some((o) => o.id === x) ||
     data.characters.some((c) => c.id === x);
@@ -209,19 +440,20 @@ async function duplicateSelected() {
   const clampFloor = (v) => Math.max(-2.9, Math.min(2.9, v)); // 同編輯層拖移範圍一致
   const copy = structuredClone(src);
   copy.id = newId;
-  copy.name = (src.name || src.assetId) + '（複本）';
+  copy.name = (src.name || src.assetId || src.base) + '（複本）';
   copy.position = {
     x: round2(clampFloor(src.position.x + 0.3)),
     y: src.position.y || 0,
     z: round2(clampFloor(src.position.z + 0.3)),
   };
   const newData = structuredClone(data);
-  newData.objects.push(copy);
+  if (srcObj) newData.objects.push(copy);
+  else newData.characters.push(copy);
   await commitEdit(newData, { selectAfter: newId });
 }
 
 // 縮放寫入：滑桿鬆手嗰刻先行呢度（郁緊嗰陣齋預覽，見 editor.scaleLive）。
-// scale 欄只喺物件——人物冇呢欄（身高係 heightScale，唔喺今塊範圍）。
+// scale 欄只喺物件——人物身高行下面 commitHeightScale 嗰條（heightScale 欄）。
 async function commitScale(scale) {
   const id = editor.getSelectionId();
   const data = sceneService.getData();
@@ -230,6 +462,37 @@ async function commitScale(scale) {
   const ent = newData.objects.find((o) => o.id === id);
   if (!ent) return;
   ent.scale = round2(scale);
+  await commitEdit(newData);
+}
+
+// 身高寫入：滑桿鬆手嗰刻先行呢度（郁緊嗰陣齋預覽，見
+// editor.heightScaleLive）。heightScale 係 schema v0.1 本身有嘅
+// 人物欄（0＜x≤2），滑桿範圍 0.9–1.1 只係微調；套用嗰陣砌圖層
+// 會按新值重砌（真人物 group.scale.y、佔位人物按身高計比例）。
+async function commitHeightScale(scale) {
+  const id = editor.getSelectionId();
+  const data = sceneService.getData();
+  if (!id || !data || editor.isLocked(id)) return;
+  const newData = structuredClone(data);
+  const ent = newData.characters.find((c) => c.id === id);
+  if (!ent) return;
+  ent.heightScale = round2(scale);
+  await commitEdit(newData);
+}
+
+// 姿勢套用：工具列姿勢掣一撳即寫入 pose 欄，套用後砌圖層按
+// character-rig 嘅姿勢數據重砌（骨骼旋轉＋坐姿坐面高度行返既有
+// 邏輯）。supportId 唔郁：佢只影響坐姿嘅坐面高度，企姿嗰陣唔生效，
+// 留返喺資料度唔會出錯；坐姿冇 supportId 就用預設坐面高度 0.45 米
+// （同標準餐椅面一致，擺落餐椅／凳前面視覺上就對位）。
+async function commitPose(poseId) {
+  const id = editor.getSelectionId();
+  const data = sceneService.getData();
+  if (!id || !data || editor.isLocked(id)) return;
+  const newData = structuredClone(data);
+  const ent = newData.characters.find((c) => c.id === id);
+  if (!ent) return;
+  ent.pose = poseId;
   await commitEdit(newData);
 }
 
@@ -292,6 +555,40 @@ async function addObject(assetId) {
   await commitEdit(newData, { selectAfter: id });
 }
 
+// 加入人物：揀一個基底即入場——企立姿勢、場景中心附近（跟加入
+// 物件同一套細螺旋擺位，唔好同現有實體疊死）、自動揀中方便即刻
+// 拖位同轉姿勢。外觀唔填（砌圖層用返 GLB 出廠色／佔位預設色），
+// 之後要改色行場景 JSON 或者日後嘅外觀 UI，唔喺今塊。
+async function addCharacter(base) {
+  const data = sceneService.getData();
+  if (!data) return;
+  const label = CHARACTER_LABEL[base] || base;
+  const sameBase = data.characters.filter((c) => c.base === base);
+  // id 要場景內唯一：char_<基底>_<序號>，撞咗就逐個試落去
+  let n = sameBase.length + 1;
+  let id = 'char_' + base + '_' + n;
+  while (data.objects.some((o) => o.id === id) || data.characters.some((c) => c.id === id)) {
+    n += 1;
+    id = 'char_' + base + '_' + n;
+  }
+  const name = sameBase.length ? label + (sameBase.length + 1) : label;
+  const idx = data.objects.length + data.characters.length;
+  const angle = idx * 2.4, radius = 0.3 + 0.15 * (idx % 4);
+  const newChar = {
+    id, base, name,
+    position: {
+      x: round2(Math.cos(angle) * radius),
+      y: 0,
+      z: round2(0.6 + Math.sin(angle) * radius),
+    },
+    rotationY: 0, pose: 'stand', heightScale: 1,
+  };
+  const newData = structuredClone(data);
+  newData.characters.push(newChar);
+  // 新人物一入場就揀中，方便即刻拖去想擺嘅位（同加入物件一致）
+  await commitEdit(newData, { selectAfter: id });
+}
+
 async function doUndo() {
   const current = sceneService.getData();
   if (!current) return;
@@ -326,6 +623,232 @@ async function doReset() {
     showError('回到示範場景失敗：' + e.message);
   }
 }
+
+// ---------- 場景庫（多場景＋版本紀錄＋匯出 JSON） ----------
+// 儲存失敗旗：IndexedDB 寫唔入嗰陣（自動儲存失敗／場景庫操作失敗）
+// 升起，控制列上面出警告條＋匯出掣——手頭場景可能邊度都未存低，
+// 匯出 JSON 係最後退路，要一眼見到（Inori 事件教訓）。寫入成功就降返。
+let storageFailed = false;
+function setStorageFailed(failed) {
+  storageFailed = failed;
+  storageWarnEl.style.display = failed ? 'flex' : 'none';
+  doLayout(); // 警告條出／收會改變控制列高度，畫布要跟住計
+}
+
+// 場景庫面板內容跟返場景庫現況（版本清單要另外讀庫攞）
+async function refreshLibraryPanel() {
+  let versions = [];
+  if (library.isReady() && library.activeId()) {
+    const res = await library.listVersions(library.activeId());
+    if (res.ok) versions = res.versions;
+  }
+  libraryPanel.refresh({
+    entries: library.entries(),
+    trashed: library.trashedEntries(),
+    activeId: library.activeId(),
+    versions,
+  });
+}
+
+// 落實目前場景去場景庫（切換／複製目前場景之前必做）：寫唔入就
+// 唔好繼續——繼續切換會唔見手頭嘢。出聲＋升儲存失敗旗，叫用家
+// 先匯出 JSON 保住，回傳 false 俾呼叫方即刻停。
+async function commitActiveOrWarn() {
+  const data = sceneService.getData();
+  if (!data || !library.isReady()) return true; // 未有場景／場景庫未起，冇嘢好落實
+  const res = await library.commitActive(data);
+  if (res.ok) return true;
+  setStorageFailed(true);
+  recordError('場景庫落實目前場景失敗：' + res.errorName + '：' + res.errorMessage);
+  showError('儲存唔到目前場景（' + res.errorName + '），今次操作取消，手頭場景冇郁到。' +
+    '先撳控制列上面警告條嘅「匯出 JSON」保住手頭場景。');
+  return false;
+}
+
+// 開啟另一個場景：先落實目前嗰個（唔好唔見嘢）→ 讀目標快照 →
+// 經 scene-service 驗證＋原子套用 → 轉目前標記 → 清 undo（舊場景
+// 嘅編輯記錄唔好帶過嚟，同匯入嗰套）→ 排自動儲存（'current' 跟住轉）
+async function switchToScene(id) {
+  if (!library.isReady()) return;
+  if (id === library.activeId()) { libraryPanel.close(); return; }
+  if (!(await commitActiveOrWarn())) return;
+  const read = await library.readScene(id);
+  if (!read.ok) {
+    setStorageFailed(true);
+    showError('讀唔到嗰個場景（' + read.errorName + '：' + read.errorMessage + '），冇切換到。');
+    return;
+  }
+  if (!read.data) { showError('嗰個場景嘅資料唔見咗，冇切換到。'); return; }
+  const result = await sceneService.applyData(read.data);
+  if (!result.ok) { showError(result.message); return; }
+  hideError();
+  await library.setActive(id);
+  history.clear();
+  syncUi();
+  scheduleAutosave();
+  await refreshLibraryPanel();
+}
+
+// 新增場景：底稿用示範場景（保證過到 schema），名由場景庫起
+// （未命名場景 N）；起好即刻開啟佢（switchToScene 會先落實目前嗰個）
+async function createLibraryScene() {
+  let demo;
+  try {
+    demo = await sceneService.fetchDemoData();
+  } catch (e) {
+    showError('新增場景失敗：' + e.message);
+    return;
+  }
+  const res = await library.createScene(demo);
+  if (!res.ok) {
+    setStorageFailed(true);
+    showError('新增場景寫唔入（' + res.errorName + '：' + res.errorMessage + '）。');
+    return;
+  }
+  await switchToScene(res.entry.id);
+}
+
+async function duplicateLibraryScene(id) {
+  // 複製目前場景嗰陣，場景庫入面嗰份快照要先跟返手頭最新狀態
+  if (id === library.activeId() && !(await commitActiveOrWarn())) return;
+  const res = await library.duplicateScene(id);
+  if (!res.ok) {
+    setStorageFailed(true);
+    showError('複製場景失敗：' + res.errorMessage);
+    return;
+  }
+  await refreshLibraryPanel();
+}
+
+async function renameLibraryScene(id, name) {
+  const res = await library.renameScene(id, name);
+  if (!res.ok) {
+    setStorageFailed(true);
+    showError('改名寫唔入：' + res.errorMessage);
+    return;
+  }
+  // 改嘅係目前場景：手頭資料同畫面標題要跟住轉（經套用路，唔入 undo）
+  if (id === library.activeId() && res.data) {
+    const applied = await sceneService.applyData(res.data);
+    if (applied.ok) { syncUi(); scheduleAutosave(); }
+  }
+  await refreshLibraryPanel();
+}
+
+// 刪除場景（軟刪除，入最近刪除）：刪目前嗰個嗰陣，要先切去
+// 最近用過嘅另一個場景先刪得——得返一個嗰陣唔俾刪，唔好刪到冇場景用
+async function trashLibraryScene(id) {
+  if (id === library.activeId()) {
+    const others = library.entries().filter((e) => e.id !== id);
+    if (!others.length) {
+      showError('得返呢一個場景，唔刪得——先新增多一個場景，先刪到呢個。');
+      return;
+    }
+    if (!(await commitActiveOrWarn())) return;
+    const target = others[0];
+    const read = await library.readScene(target.id);
+    if (!read.ok || !read.data) { showError('切換唔到去另一個場景，今次刪除取消。'); return; }
+    const applied = await sceneService.applyData(read.data);
+    if (!applied.ok) { showError(applied.message); return; }
+    await library.setActive(target.id);
+    history.clear();
+    syncUi();
+    scheduleAutosave();
+  }
+  const res = await library.trashScene(id);
+  if (!res.ok) { setStorageFailed(true); showError('刪除寫唔入：' + res.errorMessage); return; }
+  hideError();
+  await refreshLibraryPanel();
+}
+
+async function restoreTrashedScene(id) {
+  const res = await library.restoreScene(id);
+  if (!res.ok) { setStorageFailed(true); showError('還原寫唔入：' + res.errorMessage); return; }
+  await refreshLibraryPanel();
+}
+
+async function purgeTrashedScene(id) {
+  const res = await library.purgeScene(id);
+  if (!res.ok) { setStorageFailed(true); showError('徹底刪除失敗：' + res.errorMessage); return; }
+  await refreshLibraryPanel();
+}
+
+// 存一個版本：目前場景成份快照落庫，連用家填嘅標籤（冇填就時間分得出）
+async function saveSceneVersion(label) {
+  const data = sceneService.getData();
+  if (!data || !library.activeId()) return;
+  const res = await library.addVersion(library.activeId(), label, data);
+  if (!res.ok) {
+    setStorageFailed(true);
+    recordError('存版本寫入失敗：' + res.errorName + '：' + res.errorMessage);
+    showError('存版本寫唔入（' + res.errorName + '）——想保住呢個定案位，先匯出 JSON。');
+    return;
+  }
+  await refreshLibraryPanel();
+}
+
+// 回復去一個舊版本，兩重保障（任務規格）：
+//   一、回復之前自動將目前狀態存一個版本（標籤「回復前自動存檔」）；
+//   二、回復本身經 commitEdit 行，目前狀態入埋 undo 棧。
+// 自動存檔寫唔入嗰陣唔好靜靜照回復：出聲講明今次靠 undo 返轉頭。
+async function restoreSceneVersion(vid) {
+  const sceneId = library.activeId();
+  if (!sceneId) return;
+  const got = await library.getVersion(sceneId, vid);
+  if (!got.ok) { setStorageFailed(true); showError('讀唔到版本清單：' + got.errorMessage); return; }
+  if (!got.version) { showError('嗰個版本唔見咗，冇回復到。'); return; }
+  const current = sceneService.getData();
+  if (current) {
+    const auto = await library.addVersion(sceneId, '回復前自動存檔', current);
+    if (!auto.ok) {
+      setStorageFailed(true);
+      recordError('回復版本前自動存檔寫入失敗：' + auto.errorName + '：' + auto.errorMessage);
+      showError('留意：回復前自動存檔寫唔入（' + auto.errorName + '），今次回復只靠「復原」掣返轉頭。');
+    }
+  }
+  const ok = await commitEdit(structuredClone(got.version.data), { selectAfter: null });
+  if (ok) await refreshLibraryPanel();
+}
+
+async function deleteSceneVersion(vid) {
+  const sceneId = library.activeId();
+  if (!sceneId) return;
+  const res = await library.removeVersion(sceneId, vid);
+  if (!res.ok) { setStorageFailed(true); showError('刪除版本寫唔入：' + res.errorMessage); return; }
+  await refreshLibraryPanel();
+}
+
+// ---------- 匯出／匯入 JSON ----------
+// 匯出：目前場景成份 JSON 下載（跟 schema v0.1，就係真源嗰份格式），
+// 同時出全文框（iOS 下載靜靜失敗嗰陣，全選複製都攞得返——跟診斷
+// 報告嗰套後備路）。匯入行返上面 fileInput 嗰條既有路（驗證先套用）。
+let lastExport = { text: '', filename: '' };
+function exportSceneJson() {
+  const data = sceneService.getData();
+  if (!data) return;
+  const text = JSON.stringify(data, null, 2);
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const filename = 'studio-scene-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) +
+    '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '.json';
+  lastExport = { text, filename };
+  downloadBlobFile(new Blob([text], { type: 'application/json' }), filename);
+  const box = document.getElementById('jsonBox');
+  const textEl = document.getElementById('jsonText');
+  textEl.value = text;
+  box.style.display = 'flex';
+  textEl.focus();
+  textEl.select();
+}
+document.getElementById('jsonDownloadBtn').addEventListener('click', () => {
+  if (lastExport.text) {
+    downloadBlobFile(new Blob([lastExport.text], { type: 'application/json' }), lastExport.filename);
+  }
+});
+document.getElementById('jsonCloseBtn').addEventListener('click', () => {
+  document.getElementById('jsonBox').style.display = 'none';
+});
+document.getElementById('storageWarnExportBtn').addEventListener('click', () => exportSceneJson());
 
 // ---------- 自動儲存（IndexedDB） ----------
 // 每次編輯落實後排一次（防抖 400ms，連環改都唔會下下寫庫）。
@@ -387,12 +910,14 @@ function scheduleAutosave() {
       storageStatus.lastErrorName = '';
       storageStatus.lastErrorMessage = '';
       panel.setSaveState('已儲存');
+      if (storageFailed) setStorageFailed(false); // 寫得返入，警告條收返
     } else {
       storageStatus.consecutiveFailures += 1;
       storageStatus.lastSave = '失敗（寫入 IndexedDB）';
       storageStatus.lastErrorName = result.errorName;
       storageStatus.lastErrorMessage = result.errorMessage;
       panel.setSaveState('未能儲存');
+      setStorageFailed(true); // 警告條＋匯出 JSON 退路要即刻出（規格：儲存失敗嗰陣易見到）
       recordError('自動儲存寫入 IndexedDB 失敗（連續第 ' + storageStatus.consecutiveFailures +
         ' 次）：' + result.errorName + '：' + result.errorMessage +
         '（場景 JSON 約 ' + storageStatus.sceneBytes + ' bytes）');
@@ -443,6 +968,9 @@ function makeViewButtons(data) {
     if (cameraLayer.getActiveView() === view) b.classList.add('active');
     b.addEventListener('click', () => {
       cameraLayer.setView(view);
+      // 唔好喺度順手揀埋鏡頭：切視角唔應該郁揀選——出入預覽嗰陣
+      // 「揀選冇亂」係第四塊立落嘅不變量（output 測試有驗）。要改
+      // 邊部機嘅參數，返自由視角撳佢個標記揀佢就得。
       [...viewBtnsEl.querySelectorAll('button')].forEach((x) =>
         x.classList.toggle('active', x.dataset.view === view));
       doLayout();
@@ -457,13 +985,19 @@ function makeViewButtons(data) {
 const controlsEl = document.getElementById('controls');
 function doLayout() {
   const availW = document.documentElement.clientWidth;
-  // 揀中工具列出咗嗰陣會食高度，畫布要讓位；面板就貼住工具列上面開
+  // 揀中工具列（實體／鏡頭，互斥唔會同時出）出咗嗰陣會食高度，
+  // 畫布要讓位；面板就貼住工具列上面開
   const editBarH = editBarEl.style.display === 'flex' ? editBarEl.offsetHeight : 0;
-  const availH = document.documentElement.clientHeight - controlsEl.offsetHeight - editBarH;
-  editBarEl.style.bottom = controlsEl.offsetHeight + 'px';
-  const panelBottom = (controlsEl.offsetHeight + editBarH + 8) + 'px';
+  const camBarH = camBarEl.style.display === 'flex' ? camBarEl.offsetHeight : 0;
+  const barsH = editBarH + camBarH;
+  const availH = document.documentElement.clientHeight - controlsEl.offsetHeight - barsH;
+  editBarEl.style.bottom = (controlsEl.offsetHeight + camBarH) + 'px';
+  camBarEl.style.bottom = (controlsEl.offsetHeight + editBarH) + 'px';
+  const panelBottom = (controlsEl.offsetHeight + barsH + 8) + 'px';
   listPanelEl.style.bottom = panelBottom;
   addPanelEl.style.bottom = panelBottom;
+  addCharPanelEl.style.bottom = panelBottom;
+  libraryPanelEl.style.bottom = panelBottom;
   const { w, h } = cameraLayer.layout(availW, availH);
   renderLayer.setSize(w, h);
   renderLayer.markDirty();
@@ -522,8 +1056,9 @@ fileInputEl.addEventListener('change', async (e) => {
 // ---------- 開機：還原自動儲存（冇就示範場景）→ 第一幀 → 開始迴圈 ----------
 renderLayer.start(() => cameraLayer.getRenderCamera(), updateHud);
 bootScene()
-  .then((data) => {
+  .then(async (data) => {
     markBootStep('場景已載入：' + data.name);
+    await initLibrary(data); // 場景庫 init 要喺 ready 之前做完，測試同面板先唔會撞空
     doLayout();
     renderLayer.renderNow(); // 同步第一幀，唔好齋等 rAF（背景分頁會拖）
     markBootStep('第一幀已渲染');
@@ -562,9 +1097,34 @@ async function bootScene() {
   return sceneService.loadDemoScene();
 }
 
+// 場景庫初始化：用開機套用咗嗰份場景做底稿起索引（第一次用嗰陣）。
+// 失敗唔好拖垮開機——編輯同匯出 JSON 照行，淨係場景庫／版本用唔到，
+// 要出聲＋升儲存失敗旗（警告條會出，俾用家知要靠匯出保平安）。
+async function initLibrary(data) {
+  const res = await library.init(data);
+  if (!res.ok) {
+    setStorageFailed(true);
+    recordError('場景庫初始化失敗：' + res.errorName + '：' + res.errorMessage +
+      '——場景庫同版本紀錄用唔到；手頭場景請用「匯出 JSON」保住。');
+  }
+  await refreshLibraryPanel();
+}
+
 // ---------- 自動測試／除錯鈎（跟 __disposeStats 嗰套先例，俾測試核實狀態） ----------
 window.__sceneService = sceneService;
 window.__editor = editor;
 window.__cameraLayer = cameraLayer;
 window.__history = history;
 window.__outputLayer = outputLayer;
+window.__frustumLayer = frustumLayer;
+window.__sceneLibrary = library;
+window.__libraryActions = {
+  switchToScene, createLibraryScene, duplicateLibraryScene, renameLibraryScene,
+  trashLibraryScene, restoreTrashedScene, purgeTrashedScene,
+  saveSceneVersion, restoreSceneVersion, deleteSceneVersion, exportSceneJson,
+};
+window.__cameraActions = {
+  addCamera, duplicateSelectedCamera, deleteSelectedCamera, renameSelectedCamera,
+  commitSelectedCameraHeight, commitSelectedCameraPosition,
+  commitSelectedCameraFocal, commitSelectedCameraAspect, commitCameraMove,
+};

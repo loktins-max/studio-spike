@@ -10,6 +10,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { clone as cloneSkinned } from '../vendor/SkeletonUtils.js';
+import { mergeGeometries } from '../vendor/utils/BufferGeometryUtils.js';
 import { ASSET_SIZE, CHARACTER_HEIGHT, OBJECT_GLB, CHARACTER_GLB, colorOf } from './asset-catalog.js';
 import { remapAppearance, applyPose } from './character-rig.js';
 
@@ -198,20 +199,36 @@ function buildPlaceholderCharacterNode(ch) {
   return group;
 }
 
+// 攝影機標記嘅幾何／材質（全場共用一份）：機身盒＋前方錐體合併做
+// 一個 geometry、一個 mesh——每部機只佔 1 個 draw call。舊版係
+// 盒＋錐兩個 mesh（2 calls／部），鏡頭一多就食晒預算（階段 2 第五塊
+// 鏡頭編輯 UI 嗰陣計過：示範場景 2 部機合併後慳 2 calls，加機嗰陣
+// 每部 +1 唔係 +2）。錐體舊版係 wireframe 線框，而家改實心
+// Lambert（同機身同色）——外觀分別細，換嚟一半 draw calls，值。
+// 共用資源唔可以俾 disposeSceneGraph 殺：mesh 會標 sharedGeo／
+// sharedMat，嗰邊會跳過（同 GLB 範本同一套規矩）。
+let markerGeometry = null;
+let markerMaterial = null;
+function cameraMarkerAssets() {
+  if (!markerGeometry) {
+    const body = new THREE.BoxGeometry(0.22, 0.15, 0.3);
+    body.translate(0, 0.05, 0);
+    const cone = new THREE.ConeGeometry(0.16, 0.45, 4, 1, true);
+    cone.rotateX(-Math.PI / 2); // 錐尖向外（+Z 方向張開）
+    cone.translate(0, 0.05, 0.35);
+    markerGeometry = mergeGeometries([body, cone]);
+    markerMaterial = new THREE.MeshLambertMaterial({ color: 0xd97b29, side: THREE.DoubleSide });
+  }
+  return { geometry: markerGeometry, material: markerMaterial };
+}
+
 function buildCameraMarker(cam, targetPos) {
   const group = new THREE.Group();
-  const body = new THREE.Mesh(
-    new THREE.BoxGeometry(0.22, 0.15, 0.3),
-    new THREE.MeshLambertMaterial({ color: 0xd97b29 }),
-  );
-  body.position.y = 0.05;
-  const cone = new THREE.Mesh(
-    new THREE.ConeGeometry(0.16, 0.45, 4, 1, true),
-    new THREE.MeshBasicMaterial({ color: 0xd97b29, wireframe: true }),
-  );
-  cone.rotation.x = -Math.PI / 2; // 錐尖向外（+Z 方向張開）
-  cone.position.set(0, 0.05, 0.35);
-  group.add(body, cone);
+  const { geometry, material } = cameraMarkerAssets();
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.userData.sharedGeo = true;  // 共用幾何：dispose 嗰陣跳過
+  mesh.userData.sharedMat = true;  // 共用材質：同上
+  group.add(mesh);
   group.position.copy(posOf(cam.position));
   if (targetPos) group.lookAt(targetPos.x, group.position.y, targetPos.z); // 水平對準目標
   group.userData.sceneId = cam.id;

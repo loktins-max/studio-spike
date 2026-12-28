@@ -137,6 +137,17 @@ const POSES = {
     spine: [14, 0, 0], 'upperArm.L': [-24, 0, 0], 'upperArm.R': [-24, 0, 0],
   },
 };
+// 姿勢清單（順序同 schema poseId enum 一致）：編輯面板嘅姿勢預設掣
+// 跟呢張表砌，唔好喺面板嗰邊自己再寫一份——加姿勢嗰陣改呢度就夠。
+// 中文名只係顯示層標籤，poseId 先係資料真源入面嘅值。
+export const POSE_IDS = ['stand', 'walk', 'sit', 'point', 'hold_phone',
+  'hold_book', 'hold_ball', 'carry', 'look_back', 'crouch'];
+export const POSE_LABEL = {
+  stand: '企立', walk: '行走', sit: '坐下', point: '指示',
+  hold_phone: '拎電話', hold_book: '拎書', hold_ball: '拎波',
+  carry: '搬抱', look_back: '回頭', crouch: '蹲低',
+};
+
 const DEG = Math.PI / 180;
 // 坐姿預設坐面高度（冇 supportId 嗰陣用；同標準餐椅面 0.45 米一致）
 export const DEFAULT_SEAT_Y = 0.45;

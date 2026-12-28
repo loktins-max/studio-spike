@@ -10,23 +10,28 @@ import { posOf, resolveTarget } from './scene-builder.js';
 
 // 焦距（mm）→ 垂直 FOV（度）：全片幅 36×24mm；
 // 直幅 9:16 當感光面旋轉咗，垂直邊用 36mm。
-function fovFromFocal(focalMm, aspectRatio) {
+// 匯出俾視錐層共用：視錐形狀必須同呢部機真出圖嗰陣嘅視場角一致，
+// 唔好兩邊各寫一份公式，改焦距換算嗰陣一齊跟。
+export function fovFromFocal(focalMm, aspectRatio) {
   const vMm = aspectRatio === '9:16' ? 36 : 24;
   return 2 * Math.atan((vMm / 2) / focalMm) * 180 / Math.PI;
 }
-function aspectOf(ratio) {
+export function aspectOf(ratio) {
   const [w, h] = (ratio || '16:9').split(':').map(Number);
   return w / h;
 }
 
 // deps：stageEl（畫布容器）、safeFrameEl／gridLinesEl（疊加框）、
-// onDirty（畫面有變 → 通知渲染層標 dirty）
-export function createCameraLayer({ stageEl, safeFrameEl, gridLinesEl, onDirty }) {
+// onDirty（畫面有變 → 通知渲染層標 dirty）、onViewApplied（可選——
+// 每次 getRenderCamera 定好今幀用邊隻眼之後嗌一次，俾視錐層嗰類
+// 「跟視角顯隱」嘅輔助顯示同步；主迴圈同出圖擷取都經呢度，唔漏）
+export function createCameraLayer({ stageEl, safeFrameEl, gridLinesEl, onDirty, onViewApplied }) {
   const editorCam = new THREE.PerspectiveCamera(50, 1, 0.1, 100); // 自由視角
   const shotCam = new THREE.PerspectiveCamera(35, 1, 0.1, 100);   // 場景攝影機（切換時設定焦距）
   let sceneData = null;        // 目前場景 JSON（查攝影機設定用）
   let camMarkers = [];         // 攝影機標記（只喺自由視角顯示）
   let activeView = 'free';     // 'free' 或攝影機 id
+  let lastShotId = null;       // 最近入過去睇嗰部攝影機（視錐高亮跟佢）
 
   // 自由視角 orbit（自己寫，唔使 OrbitControls 額外模組）：球面座標圍住 target
   const orbit = { target: new THREE.Vector3(0, 0.8, 0), radius: 6.5, theta: 0.6, phi: 1.05 };
@@ -54,7 +59,12 @@ export function createCameraLayer({ stageEl, safeFrameEl, gridLinesEl, onDirty }
       if (activeView !== 'free' && !activeShot()) activeView = 'free'; // 舊鏡頭唔喺新場景就返自由視角
     },
     getActiveView() { return activeView; },
-    setView(view) { activeView = view; onDirty(); },
+    getLastShotId() { return lastShotId; },
+    setView(view) {
+      activeView = view;
+      if (view !== 'free') lastShotId = view; // 記低最近睇過邊部（視錐高亮用）
+      onDirty();
+    },
     // 按目前視角計畫布大細：攝影機視角要跟返嗰部機嘅畫幅，
     // 自由視角用盡可用空間。回傳 { w, h } 俾呼叫方 set 落 renderer。
     layout(availW, availH) {
@@ -80,16 +90,22 @@ export function createCameraLayer({ stageEl, safeFrameEl, gridLinesEl, onDirty }
     getRenderCamera() {
       camMarkers.forEach((m) => { m.visible = activeView === 'free'; });
       const shot = activeView !== 'free' ? activeShot() : null;
+      let cam;
       if (!shot) {
         applyOrbit();
-        return editorCam;
+        cam = editorCam;
+      } else {
+        shotCam.position.copy(posOf(shot.position));
+        shotCam.lookAt(resolveTarget(sceneData, shot));
+        shotCam.fov = fovFromFocal(shot.focalLengthMm || 35, shot.aspectRatio);
+        shotCam.aspect = aspectOf(shot.aspectRatio);
+        shotCam.updateProjectionMatrix();
+        cam = shotCam;
       }
-      shotCam.position.copy(posOf(shot.position));
-      shotCam.lookAt(resolveTarget(sceneData, shot));
-      shotCam.fov = fovFromFocal(shot.focalLengthMm || 35, shot.aspectRatio);
-      shotCam.aspect = aspectOf(shot.aspectRatio);
-      shotCam.updateProjectionMatrix();
-      return shotCam;
+      // 跟視角顯隱嘅輔助顯示（視錐層）喺呢度同步：主迴圈每一幀、
+      // 出圖擷取每一次都會經呢度，視角一轉就即刻跟，唔會漏出圖嗰陣
+      if (onViewApplied) onViewApplied(activeView);
+      return cam;
     },
     // 自由視角操作：拖=轉、雙指捏合=縮放、滾輪=縮放。
     // 攝影機視角嗰陣唔郁（睇緊人哋部機，唔好亂改人哋企位）；
