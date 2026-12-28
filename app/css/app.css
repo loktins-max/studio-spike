@@ -95,6 +95,14 @@ body.previewing #controls, body.previewing #hud, body.previewing #versionStamp,
 body.previewing #editBar, body.previewing #camBar, body.previewing #selLabel, body.previewing .sheetPanel,
 body.previewing #safeFrame, body.previewing #gridLines { display: none !important; }
 
+/* 窄畫面讓位（2026-12-28 查修）：有底部 sheet 面板開住嗰陣收起
+   揀中工具列——唔收嘅話，窄畫面控制列＋工具列換行疊起會將面板
+   成塊頂出畫面（Inori 回報）。class 由 main.js doLayout 按面板
+   開關狀態切換；!important 壓過面板 refresh 寫嘅 inline display，
+   同 body.previewing 嗰套一致。工具列收起嗰陣 doLayout 會計返
+   0 高度，面板底位同畫布高度跟住啱返。 */
+body.sheet-open #editBar, body.sheet-open #camBar { display: none !important; }
+
 /* 揀中名牌：浮喺揀中物件頭頂（位置由編輯層投影計），accent 橙底白字 */
 #selLabel { position: fixed; z-index: 11; display: none; pointer-events: none;
   transform: translate(-50%, -100%); background: #d97b29; color: #fff;

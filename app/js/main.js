@@ -101,14 +101,19 @@ const sceneService = createSceneService({
 });
 
 // ---------- 視錐層（階段 2 第四塊：攝影機覆蓋範圍顯示） ----------
-// 純顯示層：喺自由視角畫每部機嘅視錐（逐角 raycast 截斷，唔穿牆）
-// ＋俯視小地圖；唔改資料、唔入 undo。raycast 要攞場景物件樹同
-// 攝影機標記（避開自己），經 scene-service 嘅 getter 即時攞。
+// 純顯示層：喺自由視角畫每部機嘅視錐（逐角 raycast 截斷＋房界
+// 上限，唔出房界）＋俯視小地圖；唔改資料、唔入 undo。raycast 要
+// 攞場景物件樹同攝影機標記（避開自己），經 scene-service 嘅
+// getter 即時攞。高亮要跟編輯層嘅鏡頭揀選行，但編輯層喺呢層
+// 之後先起——用 editorRef 預留，起好編輯層嗰陣先填（getter 喺
+// 填好之前回傳 null，視錐層會自動跳過嗰級優先序）。
+let editorRef = null;
 frustumLayer = createFrustumLayer({
   threeScene: renderLayer.scene,
   cameraLayer,
   getSceneGroup: () => sceneService.getGroup(),
   getCamMarkers: () => sceneService.getCamMarkers(),
+  getSelectedCameraId: () => (editorRef ? editorRef.getSelectedCameraId() : null),
   onDirty: () => renderLayer.markDirty(),
   minimapEl: document.getElementById('minimap'),
 });
@@ -133,6 +138,7 @@ const editor = createEditorLayer({
   onCameraSelectChange: () => syncUi(),
   onCameraMoveCommit: (id, x, z) => { void commitCameraMove(id, x, z); },
 });
+editorRef = editor; // 視錐層高亮跟揀選行，要攞到編輯層（見視錐層接線註）
 
 // 鏡頭層手勢接線：pointerdown 先問編輯層認唔認領（認領 = 拖物件，
 // 唔 orbit）；捏合開始就叫編輯層取消拖移。詳見 editor-layer 註解。
@@ -983,21 +989,43 @@ function makeViewButtons(data) {
 
 // ---------- 版面（畫布大細跟視角畫幅） ----------
 const controlsEl = document.getElementById('controls');
+const sheetPanelEls = [listPanelEl, addPanelEl, addCharPanelEl, libraryPanelEl];
 function doLayout() {
-  const availW = document.documentElement.clientWidth;
+  const clientW = document.documentElement.clientWidth;
+  const clientH = document.documentElement.clientHeight;
+  // 窄畫面版面讓位（2026-12-28 查修，Inori 回報面板重疊）：360px
+  // 闊嗰陣控制列＋工具列換行疊到成 800px 高，sheet 面板俾佢哋
+  // 頂到成塊飛出畫面頂（實測 top=-416，關閉掣都撳唔到）。所以：
+  // 有 sheet 面板開住嗰陣，工具列同小地圖一齊讓位（CSS class 收
+  // 工具列、視錐層收小地圖），面板高度再加一道上限，保證面板頂
+  // 唔過畫面頂 8px、關閉掣永遠撳得到。
+  const anyPanelOpen = sheetPanelEls.some((el) => el.style.display === 'flex');
+  document.body.classList.toggle('sheet-open', anyPanelOpen);
+  if (frustumLayer) frustumLayer.setPanelOpen(anyPanelOpen);
   // 揀中工具列（實體／鏡頭，互斥唔會同時出）出咗嗰陣會食高度，
-  // 畫布要讓位；面板就貼住工具列上面開
+  // 畫布要讓位；面板就貼住工具列上面開。面板開住嗰陣工具列俾
+  // CSS 收起（body.sheet-open），offsetHeight 自然係 0，唔使另計。
   const editBarH = editBarEl.style.display === 'flex' ? editBarEl.offsetHeight : 0;
   const camBarH = camBarEl.style.display === 'flex' ? camBarEl.offsetHeight : 0;
   const barsH = editBarH + camBarH;
-  const availH = document.documentElement.clientHeight - controlsEl.offsetHeight - barsH;
-  editBarEl.style.bottom = (controlsEl.offsetHeight + camBarH) + 'px';
-  camBarEl.style.bottom = (controlsEl.offsetHeight + editBarH) + 'px';
-  const panelBottom = (controlsEl.offsetHeight + barsH + 8) + 'px';
-  listPanelEl.style.bottom = panelBottom;
-  addPanelEl.style.bottom = panelBottom;
-  addCharPanelEl.style.bottom = panelBottom;
-  libraryPanelEl.style.bottom = panelBottom;
+  const controlsH = controlsEl.offsetHeight;
+  const availW = Math.max(clientW, 200);
+  const availH = Math.max(clientH - controlsH - barsH, 120); // 唔好俾負數／零高度畫布
+  editBarEl.style.bottom = (controlsH + camBarH) + 'px';
+  camBarEl.style.bottom = (controlsH + editBarH) + 'px';
+  const panelBottomPx = controlsH + barsH + 8;
+  // 面板高度上限：CSS 嘅 40vh 同「面板頂唔好遮住左上角 HUD」兩條
+  // 取細嗰條（HUD 係效能預算讀數，俾面板成塊遮住就睇唔到超唔超
+  // 預算）；下限 100px 保證極矮畫面都仲有得捲（內容自己捲動，
+  // 唔會截斷）——真係連 100px 都冇位嗰陣寧願輕輕遮到 HUD，
+  // 都唔好再出現成塊面板飛出畫面、關閉掣撳唔到嗰種壞法。
+  const topReserve = Math.ceil(hudEl.getBoundingClientRect().bottom) + 4;
+  const panelMaxH = Math.max(100,
+    Math.min(Math.round(clientH * 0.4), clientH - panelBottomPx - topReserve));
+  sheetPanelEls.forEach((el) => {
+    el.style.bottom = panelBottomPx + 'px';
+    el.style.maxHeight = panelMaxH + 'px';
+  });
   const { w, h } = cameraLayer.layout(availW, availH);
   renderLayer.setSize(w, h);
   renderLayer.markDirty();

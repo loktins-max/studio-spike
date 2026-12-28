@@ -94,9 +94,9 @@ function collectBones(root) {
 
 // ---------- 姿勢表（角度；x=前後擺，y=扭轉，z=左右張開） ----------
 // 骨骼向 -Y 伸展（手腳向下），所以 rotation.x 負數 = 向前（+Z）擺。
-// 近似位（老實記低）：hold_phone／hold_book 冇道具真係入手（手邊冇電話／書
-// 模型跟住郁）；hold_ball／carry 係雙手形狀近似，冇球／箱；walk 係
-// 凍結咗嘅中間步幅，唔係行走動畫。
+// 近似位（老實記低）：持物姿勢嘅道具第二批素材起真係入手（見下面
+// POSE_PROP），但只掛一隻手、另一隻手係形狀近似；walk 係凍結咗嘅
+// 中間步幅，唔係行走動畫。
 const POSES = {
   stand: {},
   walk: {
@@ -147,6 +147,39 @@ export const POSE_LABEL = {
   hold_phone: '拎電話', hold_book: '拎書', hold_ball: '拎波',
   carry: '搬抱', look_back: '回頭', crouch: '蹲低',
 };
+
+// ---------- 姿勢道具（第二批素材，2026-12-28） ----------
+// 持物姿勢 → 道具 assetId＋掛邊隻手＋手骨本地偏移。道具 GLB 嘅原點
+// 規格係「貼地中心」（同場景物件一致），掛手嗰陣 position 係由手骨
+// 原點計、想件道具去到嘅位：偏移喺手骨本地座標（綁定姿勢下手骨軸向
+// 同人物一致：-Y 沿手臂向下、+Z 向前；姿勢旋轉之後成個框跟住郁）。
+// 逐件對 QA 截圖調過（render-test-stage2-assets）；每件道具 = +1 draw
+// call（獨立網格掛喺骨上，冇得同人物合併）。
+export const POSE_PROP = {
+  // 電話：右手拎住、屏幕面向上前方（向住塊面），x 偏向身體中線
+  hold_phone: { assetId: 'phone', hand: 'hand.R', position: [-0.055, -0.05, 0.045], rotation: [-55, 0, 0] },
+  // 書：左手托住書脊，書面微微向前傾；書原點喺底中心，y 偏移計埋書高
+  hold_book: { assetId: 'book', hand: 'hand.L', position: [0.10, -0.17, 0.05], rotation: [-30, 0, 0] },
+  // 波：右手托波心，波原點喺底——偏移要扣返半徑先令波心對正手掌
+  hold_ball: { assetId: 'ball', hand: 'hand.R', position: [-0.10, -0.13, 0.03], rotation: [0, 0, 0] },
+  // 紙箱：右手掛住箱頂近身一側，箱身垂喺身前；箱高 0.56，y 偏移令箱頂貼手
+  carry: { assetId: 'cardboard_box', hand: 'hand.R', position: [-0.135, -0.50, 0.05], rotation: [0, 0, 0] },
+};
+
+// 將一件道具節點掛上對應手骨（scene-builder 載好範本、clone 完先叫）。
+// 冇道具嘅姿勢／搵唔到手骨就回傳 false，人物照常企，唔好成個場景死。
+export function attachHeldProp(root, poseId, propNode) {
+  const spec = POSE_PROP[poseId];
+  if (!spec || !propNode) return false;
+  const hit = collectBones(root).get(stripName(spec.hand));
+  if (!hit) return false;
+  propNode.position.set(...spec.position);
+  propNode.rotation.set(...spec.rotation.map((d) => d * DEG));
+  propNode.userData.heldProp = spec.assetId;
+  propNode.traverse((n) => { if (n.isMesh) n.frustumCulled = false; });
+  hit.bone.add(propNode);
+  return true;
+}
 
 const DEG = Math.PI / 180;
 // 坐姿預設坐面高度（冇 supportId 嗰陣用；同標準餐椅面 0.45 米一致）

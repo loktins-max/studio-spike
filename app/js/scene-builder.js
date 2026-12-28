@@ -12,7 +12,7 @@ import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { clone as cloneSkinned } from '../vendor/SkeletonUtils.js';
 import { mergeGeometries } from '../vendor/utils/BufferGeometryUtils.js';
 import { ASSET_SIZE, CHARACTER_HEIGHT, OBJECT_GLB, CHARACTER_GLB, colorOf } from './asset-catalog.js';
-import { remapAppearance, applyPose } from './character-rig.js';
+import { remapAppearance, applyPose, POSE_PROP, attachHeldProp } from './character-rig.js';
 
 // 場景方位角（度）→ Three.js rotation.y（弧度，反號）
 export const rotY = (deg) => -(deg || 0) * Math.PI / 180;
@@ -58,6 +58,11 @@ export function preloadAssets(data) {
   });
   (data.characters || []).forEach((c) => {
     if (CHARACTER_GLB[c.base]) jobs.push(loadTemplate('character', c.base, CHARACTER_GLB[c.base]));
+    // 持物姿勢嘅道具範本都要預載（character-rig 嘅 POSE_PROP 表）
+    const prop = POSE_PROP[c.pose];
+    if (prop && OBJECT_GLB[prop.assetId]) {
+      jobs.push(loadTemplate('object', prop.assetId, OBJECT_GLB[prop.assetId]));
+    }
   });
   return Promise.all(jobs);
 }
@@ -135,6 +140,13 @@ function buildRigCharacterNode(ch, sceneData, template) {
   });
   remapAppearance(inner, ch.appearance);
   applyPose(inner, ch.pose, { seatLocalY: seatLocalYFor(sceneData, ch) });
+  // 持物姿勢：道具範本 clone 一份掛上手骨（範本幾何／材質共用，
+  // dispose 規則同物件範本一樣；每件道具 +1 draw call）
+  const propSpec = POSE_PROP[ch.pose];
+  if (propSpec) {
+    const propTemplate = templates.get('object:' + propSpec.assetId);
+    if (propTemplate) attachHeldProp(inner, ch.pose, propTemplate.clone(true));
+  }
   group.add(inner);
   group.add(buildFacingArrow());
   group.position.copy(posOf(ch.position));

@@ -11,7 +11,7 @@
 // 設計決定（寫明，唔好當冇講）：
 //   1. 視錐長度：去到嗰部機嘅對準目標距離 ×1.25（睇埋主體後面少少
 //      背景覆蓋），夾喺 2–7 米之間（房間 6×6 米尺度，唔好射出界）。
-//   2. 遮擋點處理（兩重）：
+//   2. 遮擋點處理（三重）：
 //      a. 逐角截斷：視錐四隻角各射一條 raycast，第一件撞到嘅場景
 //         物件（牆／傢俬／人物）就喺嗰度停（×0.98 唔好貼面）——
 //         幾何本身唔會穿牆，唔同角可以停喺唔同深度（例如左角俾
@@ -19,13 +19,25 @@
 //         拆兩個三角形就得。
 //      b. 畫面遮擋：填充同邊線材質都開 depthTest（唔寫 depth）——
 //         畫面角度上，近處實物會遮住後面嘅視錐部分，唔會透出嚟。
+//      c. 房界上限（2026-12-28 查修加，Inori 回報視錐射出房外）：
+//         房殼得兩幅牆（後＋左，而且有限闊／高），開放嗰兩邊、牆
+//         高以上、牆闊以外嘅射線冇嘢截，會一路去到全長（最勁
+//         8.5 米），角點落喺房外幾米——3D 同小地圖都係咁「穿牆」。
+//         所以每隻角再計多一樣：射線「離開房間盒」（地板 ±3 米、
+//         高 2.6 米）嘅距離，角點唔准長過佢。呢個係顯示約定嚟：
+//         間房就係個舞台，視錐係俾你睇房入面嘅覆蓋，唔係物理
+//         光線模擬；房外鏡頭（街外望入）就停喺房界遠邊，唔會
+//         截斷喺入房嗰面牆（入口段照出，係啱嘅）。
 //      老實講埋：畫面正中穿過幼身障礙物（角與角之間）嗰種情況，
-//      逐角截斷截唔到，要靠 (b) 喺畫面度遮返——兩重加埋先夠。
-//   3. 高亮邊部：「揀中」喺呢個 app 冇鏡頭版揀選（編輯揀選只對
-//      物件／人物），最接近嘅現有概念係「最近入過去睇嗰部鏡頭」
-//      （視角掣撳過嗰部，鏡頭層有記低）；未睇過任何機就用場景
-//      JSON 嘅 activeCameraId，再冇就第一部。高亮用 accent 橙
-//      （vertex colors，見決定 5），同攝影機標記同一隻色系。
+//      逐角截斷截唔到，要靠 (b) 喺畫面度遮返——幾重加埋先夠。
+//   3. 高亮邊部（2026-12-28 查修改）：優先序係「編輯層而家揀中
+//      嗰部鏡頭」（撳標記／鏡頭面板揀嗰部——用家編緊邊部，邊部
+//      就要高亮，呢個係 Inori 原始規格「揀中高亮」）→「最近入過
+//      去睇嗰部」（視角掣撳過嗰部，鏡頭層有記低）→ 場景 JSON 嘅
+//      activeCameraId → 第一部。舊版冇鏡頭揀選嗰陣用「最近睇過」
+//      頂住，鏡頭編輯 UI 落地之後冇跟住改，揀咗另一部都唔高亮，
+//      俾 Inori 捉到（「冇高亮」）。高亮用 accent 橙（vertex
+//      colors，見決定 5），同攝影機標記同一隻色系。
 //   4. 顯隱規則：視錐係編輯輔助，只喺自由視角出。鏡頭視角／出圖
 //      擷取／全螢幕預覽嗰陣要隱藏——跟攝影機標記同一條路：鏡頭層
 //      getRenderCamera() 每幀（同每次擷取）都會嗌 onViewApplied，
@@ -53,14 +65,43 @@ const LENGTH_MIN = 2;            // 最短（米）：近景機都睇到個範�
 const LENGTH_MAX = 7;            // 最長（米）：房間對角都唔好射出界太遠
 const HIT_PULLBACK = 0.98;       // 截斷位唔好貼正障礙物表面（留 2%）
 const LENGTH_FLOOR = 0.15;       // 截斷下限：部機貼住障礙物嗰陣視錐唔好塌成一點
+// 房間盒（房界上限用，見檔頭決定 2c）：同 scene-builder 嘅房殼
+// 同一組數——地板 6×6 米（±3）、牆高 2.6 米。改房殼尺寸嗰陣兩邊要一齊改。
+const ROOM_BOX = { minX: -3, maxX: 3, minY: 0, maxY: 2.6, minZ: -3, maxZ: 3 };
+
+// 射線離開房間盒嘅距離（slab 法）：apex 喺盒入面就係出界位；喺盒
+// 外面、射線穿過個盒就係遠邊出口位（街外望入嗰種，唔好截喺入口）；
+// 成條射線唔經過個盒（喺盒外指向出面）就回傳 null，唔夾。
+function rayBoxExit(origin, dir) {
+  let tmin = -Infinity, tmax = Infinity;
+  const axes = [
+    [origin.x, dir.x, ROOM_BOX.minX, ROOM_BOX.maxX],
+    [origin.y, dir.y, ROOM_BOX.minY, ROOM_BOX.maxY],
+    [origin.z, dir.z, ROOM_BOX.minZ, ROOM_BOX.maxZ],
+  ];
+  for (const [o, d, lo, hi] of axes) {
+    if (Math.abs(d) < 1e-9) {
+      if (o < lo || o > hi) return null; // 同嗰軸平行又喺盒外，成條唔入盒
+    } else {
+      let t1 = (lo - o) / d, t2 = (hi - o) / d;
+      if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return null;
+    }
+  }
+  return tmax < 0 ? null : tmax; // 盒喺射線後面 = 冇經過
+}
 
 // 角嘅符號順序（右、上）：右上→右下→左下→左上（繞一圈，砌面用）
 const CORNER_SIGNS = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
 
 // deps：threeScene（渲染層場景本體）、cameraLayer、getSceneGroup
 // （攞目前場景物件樹嚟 raycast）、getCamMarkers（raycast 要避開
-// 攝影機標記自己）、onDirty、minimapEl（俯視小地圖 canvas，可選）
-export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, getCamMarkers, onDirty, minimapEl }) {
+// 攝影機標記自己）、getSelectedCameraId（編輯層而家揀中邊部鏡頭，
+// 高亮跟佢行；可選，冇就跳過嗰級）、onDirty、minimapEl（俯視
+// 小地圖 canvas，可選）
+export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, getCamMarkers, getSelectedCameraId, onDirty, minimapEl }) {
   const group = new THREE.Group();
   group.name = 'frustumLayer';
   threeScene.add(group);
@@ -84,6 +125,8 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   });
 
   let enabled = true;      // 總開關（預設開，理由見檔頭）
+  let panelOpen = false;   // 有底部 sheet 面板開住（主程式 doLayout 通知）：
+                           // 小地圖要讓位隱藏，唔好俾面板遮住（2026-12-28 查修）
   let sceneData = null;    // 目前場景 JSON
   let builtHighlightId = null; // 而家砌緊嗰版嘅高亮係邊部（轉咗要重砌）
   let entries = new Map(); // camId → 計算結果（debug／小地圖共用）
@@ -91,14 +134,16 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
 
   // ---------- 幾何計算 ----------
 
-  // 高亮係邊部：最近睇過嗰部 → 場景 activeCameraId → 第一部
+  // 高亮係邊部：編輯層揀中嗰部 → 最近睇過嗰部 → 場景
+  // activeCameraId → 第一部（優先序理由見檔頭決定 3）
   function highlightIdFor(data) {
     if (!data || !data.cameras.length) return null;
+    const has = (id) => !!id && data.cameras.some((c) => c.id === id);
+    const selected = getSelectedCameraId ? getSelectedCameraId() : null;
+    if (has(selected)) return selected;
     const last = cameraLayer.getLastShotId();
-    if (last && data.cameras.some((c) => c.id === last)) return last;
-    if (data.activeCameraId && data.cameras.some((c) => c.id === data.activeCameraId)) {
-      return data.activeCameraId;
-    }
+    if (has(last)) return last;
+    if (has(data.activeCameraId)) return data.activeCameraId;
     return data.cameras[0].id;
   }
 
@@ -127,7 +172,8 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   }
 
   // 計一部機嘅視錐：回傳 { apex, corners[4], fullDistances[4],
-  // hitDistances[4]（null=冇撞到）, length, fovDeg }
+  // hitDistances[4]（null=冇撞到）, boxDistances[4]（房界出口距離，
+  // null=射線唔經過房間盒）, length, fovDeg }
   function computeFrustum(cam, data, occluders) {
     const apex = posOf(cam.position);
     const target = resolveTarget(data, cam);
@@ -149,6 +195,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     const corners = [];
     const fullDistances = [];
     const hitDistances = [];
+    const boxDistances = [];
     const hitLabels = [];
     CORNER_SIGNS.forEach(([sr, su]) => {
       const full = apex.clone()
@@ -163,12 +210,17 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
       raycaster.far = fullDist;
       const hits = raycaster.intersectObjects(occluders, false);
       const hit = hits.length ? hits[0].distance : null;
-      const useDist = hit == null
+      let useDist = hit == null
         ? fullDist
         : Math.min(fullDist, Math.max(LENGTH_FLOOR, hit * HIT_PULLBACK));
+      // 房界上限：射線經過房間盒嗰陣，唔准長過離開個盒嘅距離
+      // （見檔頭決定 2c；同物件截斷取細嗰個，兩邊都唔穿）
+      const boxExit = rayBoxExit(apex, dir);
+      if (boxExit != null) useDist = Math.min(useDist, Math.max(LENGTH_FLOOR, boxExit));
       corners.push(apex.clone().addScaledVector(dir, useDist));
       fullDistances.push(fullDist);
       hitDistances.push(hit);
+      boxDistances.push(boxExit);
       // 命中物體描述（診斷／測試用：撞到邊件嘢要查得返，唔好估）
       if (hits.length) {
         const obj = hits[0].object;
@@ -180,7 +232,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
         hitLabels.push(null);
       }
     });
-    return { apex, corners, fullDistances, hitDistances, hitLabels, length, fovDeg };
+    return { apex, corners, fullDistances, hitDistances, boxDistances, hitLabels, length, fovDeg };
   }
 
   // 將一組視錐砌入 positions／colors／indices 陣列（fill 用）：
@@ -344,7 +396,9 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     const show = enabled && !!sceneData && cameraLayer.getActiveView() === 'free';
     if (group.visible !== show) { group.visible = show; onDirty(); }
     if (minimapEl) {
-      const want = show ? 'block' : 'none';
+      // 小地圖讓位：有 sheet 面板開住嗰陣隱藏（面板收返先出返嚟）——
+      // 窄畫面嗰陣面板同小地圖爭位，遮住咗等於冇咗個參考（Inori 回報）
+      const want = show && !panelOpen ? 'block' : 'none';
       if (minimapEl.style.display !== want) minimapEl.style.display = want;
     }
   }
@@ -371,6 +425,13 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     },
     syncVisibility,
     setEnabled(v) { enabled = !!v; syncBtn(); syncVisibility(); onDirty(); },
+    // 主程式版面通知：有冇底部 sheet 面板開住（小地圖讓位用）
+    setPanelOpen(v) {
+      const next = !!v;
+      if (next === panelOpen) return;
+      panelOpen = next;
+      syncVisibility();
+    },
     isEnabled() { return enabled; },
     isVisible() { return group.visible; },
     // 自動測試／除錯用：每部機嘅視錐計算結果（角係截斷後嘅真座標）
@@ -389,6 +450,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
           corners: e.corners.map((p) => ({ x: p.x, y: p.y, z: p.z })),
           fullDistances: [...e.fullDistances],
           hitDistances: [...e.hitDistances],
+          boxDistances: [...e.boxDistances],
           hitLabels: [...e.hitLabels],
         });
       });
