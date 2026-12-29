@@ -45,6 +45,11 @@
     <br><button id="ctxReloadBtn" type="button">重新載入</button>
   </div>
 
+  <!-- 彈出框共用背景：出圖預覽框／診斷報告框開嗰陣出，撳佢閂框
+       （main.js 接線）。冇佢嗰陣啲框喺闊桌面會蓋住控制列又唔覺，
+       撳落去冇反應（查修輪四問題四）；z-index 喺框之下、控制列之上 -->
+  <div id="modalBackdrop"></div>
+
   <!-- 診斷報告框：顯示報告全文（iOS 下載唔可靠嗰陣嘅後備路），平時隱藏 -->
   <div id="reportBox">
     <div class="reportTitle">診斷報告（下載 .txt，或者全選複製全文貼返去 chat）</div>
@@ -141,15 +146,15 @@
   </div>
 
   <!-- 加入人物面板：8 個基底，一撳即加（企立姿勢、場景中心附近、自動揀中）。
-       得成年男女有真模型，其他基底（包括小朋友）暫時係佔位人物——
-       面板入面有註明，唔好扮有真模型 -->
+       成年男女同小男孩／小女孩有真模型（素材第二批已補小朋友獨立比例模型）；
+       年輕／年長基底暫時係佔位人物，面板入面有註明，唔好扮有真模型 -->
   <div id="addCharPanel" class="sheetPanel">
     <div class="panelHead">
       <span>加入人物（揀一個基底即加）</span>
       <button id="addCharCloseBtn" type="button">關閉</button>
     </div>
     <div id="addCharGrid"></div>
-    <div class="panelNote">成年男／成年女有真模型；其他基底（包括小朋友）暫時係佔位人物，真模型喺素材批次補。</div>
+    <div class="panelNote">成年男／成年女／小男孩／小女孩有真模型；年輕／年長基底暫時係佔位人物，真模型喺素材批次補。</div>
   </div>
 
   <!-- 場景庫面板：多個命名場景＋版本紀錄（library-panel 控制）；

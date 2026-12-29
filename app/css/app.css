@@ -122,6 +122,11 @@ body.previewing #minimap { display: none !important; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #outputStatus:empty, #diagStatus:empty { flex: 0 0 0; }
 
+/* 彈出框共用背景：z-index 29（喺兩個框 30 之下、控制列之上），
+   半透明黑——令 modal 狀態一眼睇得出，撳佢閂框（查修輪四） */
+#modalBackdrop { position: fixed; inset: 0; z-index: 29; display: none;
+  background: rgba(8, 10, 12, 0.55); }
+
 /* 出圖預覽框：同診斷報告框同一套視覺（置中大面板）；張圖等比縮入框內，
    iOS 下載失敗嗰陣長撳張圖就存到（輸出層會同時嘗試下載） */
 #imageBox { position: fixed; inset: 6% 5%; z-index: 30; display: none; flex-direction: column;

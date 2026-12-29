@@ -185,6 +185,9 @@ function showReportBox(text) {
   if (!box || !ta) return;
   ta.value = text;
   box.style.display = 'flex';
+  // 同出圖預覽框共用 modal 背景（查修輪四，同一套蓋掣陷阱）
+  const backdrop = document.getElementById('modalBackdrop');
+  if (backdrop) backdrop.style.display = 'block';
   try { ta.focus(); ta.select(); } catch { /* iOS 唔俾程式選取都唔緊要，長撳選到 */ }
 }
 function setDiagStatus(msg) {
@@ -216,6 +219,8 @@ function wireReportButtons() {
   });
   on('reportCloseBtn', () => {
     document.getElementById('reportBox').style.display = 'none';
+    const backdrop = document.getElementById('modalBackdrop');
+    if (backdrop) backdrop.style.display = 'none';
   });
 }
 

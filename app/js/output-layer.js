@@ -162,6 +162,10 @@ export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneDa
     img.src = previewUrl;
     if (titleEl) titleEl.textContent = title;
     box.style.display = 'flex';
+    // 共用 modal 背景一齊出（查修輪四）：個框會蓋住控制列嗰陣，
+    // 背景令「而家係 modal 狀態」一眼睇得出，撳背景就閂到
+    const backdrop = document.getElementById('modalBackdrop');
+    if (backdrop) backdrop.style.display = 'block';
   }
 
   // ---- 三種出圖 ----
@@ -320,6 +324,8 @@ export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneDa
   on('imageCloseBtn', () => {
     const box = document.getElementById('imageBox');
     if (box) box.style.display = 'none';
+    const backdrop = document.getElementById('modalBackdrop');
+    if (backdrop) backdrop.style.display = 'none';
   });
   // 預覽退出：成個 overlay 都係退出區（撳任意位），退出掣喺入面，
   // 撳佢一樣 bubble 到呢度；Esc 都得。

@@ -69,15 +69,52 @@ function hideError() { errEl.style.display = 'none'; }
 // 嗰種俾拒＋指引）專用，4.5 秒自動消退。唔好用 showError 出呢類——
 // #err 紅橫額係俾真錯誤嘅，唔會自動收，提示掛喺中間幾分鐘會遮住
 // 面板（Inori 回報，查修輪二）；toast 亦唔入診斷錯誤記錄（唔係錯誤）。
-// 連環提示嗰陣計時重新開始，唔會俾前一個嘅計時提早收走。
+// 連環提示嗰陣計時重新開始，唔會俾前一個嘅計時提早收走——但要
+// 有總上限（查修輪四，Inori 回報「toast 10 秒未消退」）：連環撳
+// 唔同出圖掣（乾淨圖→通訊圖→…）每下都重置 4.5 秒，10 秒後仲
+// 掛住。修法：連續顯示總長封頂 9 秒（由第一次顯示起計），到頂
+// 即收；中途換訊息照換字，唔延長個頂。另外分頁切去背景嗰陣
+// 計時器會俾瀏覽器節流遲行，切返嚟嗰刻如果已過頂即刻補收。
+const TOAST_MS = 4500;
+const TOAST_CAP_MS = 9000;
 const toastEl = document.getElementById('toast');
 let toastTimer = null;
+let toastFirstShownAt = 0;
+function hideToast() {
+  if (toastEl) toastEl.style.display = 'none';
+  toastFirstShownAt = 0;
+}
 function showToast(msg) {
   if (!toastEl) return;
+  const now = Date.now();
+  const visible = toastEl.style.display === 'block' && toastFirstShownAt > 0;
+  if (!visible) toastFirstShownAt = now;
   toastEl.textContent = msg;
   toastEl.style.display = 'block';
+  const deadline = Math.min(now + TOAST_MS, toastFirstShownAt + TOAST_CAP_MS);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toastEl.style.display = 'none'; }, 4500);
+  toastTimer = setTimeout(hideToast, Math.max(0, deadline - now));
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && toastEl &&
+      toastEl.style.display === 'block' && toastFirstShownAt > 0 &&
+      Date.now() > toastFirstShownAt + TOAST_CAP_MS) hideToast();
+});
+
+// 彈出框共用背景（#modalBackdrop）：出圖預覽框同診斷報告框開嗰陣
+// 一齊出（各層自己開），撳背景 = 閂晒兩個框（同撳各自「關閉」掣
+// 一樣）。冇呢塊背景嗰陣，啲框喺闊桌面尺寸會成塊蓋住控制列，
+// 撳落去冇反應又冇提示（查修輪四問題四複現到）；有咗背景，蓋住
+// 係明示嘅 modal 行為，撳邊度都閂到，唔會再有「死撳」。
+const modalBackdropEl = document.getElementById('modalBackdrop');
+if (modalBackdropEl) {
+  modalBackdropEl.addEventListener('click', () => {
+    const img = document.getElementById('imageBox');
+    if (img) img.style.display = 'none';
+    const rep = document.getElementById('reportBox');
+    if (rep) rep.style.display = 'none';
+    modalBackdropEl.style.display = 'none';
+  });
 }
 
 // 場景 JSON 入面嘅座標修到小數後兩位：拖移計出嚟嘅浮點數唔好成串尾數存入檔
@@ -124,8 +161,8 @@ const sceneService = createSceneService({
 });
 
 // ---------- 視錐層（階段 2 第四塊：攝影機覆蓋範圍顯示） ----------
-// 純顯示層：喺自由視角畫每部機嘅視錐（逐角 raycast 截斷＋房界
-// 上限＋角點夾入房界，遠端角點唔出房界）＋俯視小地圖；唔改資料、唔入 undo。raycast 要
+// 純顯示層：喺自由視角畫每部機嘅視錐（逐角 raycast 截斷＋體積
+// 同房盒求交，成個視錐形狀唔出房界）＋俯視小地圖；唔改資料、唔入 undo。raycast 要
 // 攞場景物件樹同攝影機標記（避開自己），經 scene-service 嘅
 // getter 即時攞。高亮要跟編輯層嘅鏡頭揀選行，但編輯層喺呢層
 // 之後先起——用 editorRef 預留，起好編輯層嗰陣先填（getter 喺

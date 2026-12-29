@@ -42,6 +42,21 @@
 //         房外鏡頭嘅錐身由房外嘅 apex 入房嗰段必然喺房外空間
 //         （鏡頭喺街，錐要入房就必經條街），唔好講成「成個視
 //         錐唔出房」。
+//      e. 體積求交（2026-12-29 查修輪四加，Inori 第三輪回報）：
+//         (d) 只夾到四隻角點本身——角同角之間嘅直線邊（包括
+//         apex→角嘅四條腿）、側面填充、小地圖扇形足跡，喺兩隻
+//         角夾去唔同盒面嗰陣會穿出盒外。實測（房外機位＋14mm
+//         幾案）：角點出界 0.000，但腿邊最高 2.375 米、側面
+//         1.500 米、小地圖扇形 2.250 米。所以砌幾何嗰陣改行
+//         體積求交：視錐 6 個原始三角逐個用 Sutherland–Hodgman
+//         對房盒 6 個平面裁剪（clipFrustumToRoom），填充、邊線、
+//         小地圖足印全部用裁剪後嘅三角砌。保證升級做：「成個
+//         畫出嚟嘅視錐形狀（填充＋邊線＋小地圖足印）都喺房界
+//         之內」——(d) 嗰句「唔好講成成個視錐唔出房」由呢版起
+//         唔再適用。代價老實講：房外機位嗰陣，視錐由房界表面
+//         先開始畫（入房嗰截先有形狀），房外嗰段唔畫——呢個
+//         先係「睇房入面覆蓋」顯示約定嘅一致畫法；鏡頭標記
+//         本身仍然喺真位置（房外），唔受影響。
 //      老實講埋：畫面正中穿過幼身障礙物（角與角之間）嗰種情況，
 //      逐角截斷截唔到，要靠 (b) 喺畫面度遮返——幾重加埋先夠。
 //   3. 高亮邊部（2026-12-28 查修改）：優先序係「編輯層而家揀中
@@ -144,6 +159,9 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   let sceneData = null;    // 目前場景 JSON
   let builtHighlightId = null; // 而家砌緊嗰版嘅高亮係邊部（轉咗要重砌）
   let entries = new Map(); // camId → 計算結果（debug／小地圖共用）
+  let lastFillPositions = []; // 最近一次砌出嘅填充頂點（debugInfo 用：
+                              // 測試抽樣要量「真畫出嚟」嗰組幾何，唔好靠重算）
+  let lastEdgePositions = []; // 同上，邊線段端點
   const raycaster = new THREE.Raycaster();
 
   // ---------- 幾何計算 ----------
@@ -252,38 +270,92 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
         hitLabels.push(null);
       }
     });
-    return { apex, corners, fullDistances, hitDistances, boxDistances, hitLabels, length, fovDeg };
+    const result = { apex, corners, fullDistances, hitDistances, boxDistances, hitLabels, length, fovDeg };
+    // 體積求交（決定 2e）：填充／邊線／小地圖全部用呢組裁剪後三角
+    result.clipped = clipFrustumToRoom(apex, corners);
+    return result;
   }
 
-  // 將一組視錐砌入 positions／colors／indices 陣列（fill 用）：
-  // 側面四個三角形（apex 連相鄰兩角）＋遠端兩個三角形（四角未必
-  // 共面——逐角截斷之後遠端係任意四邊形，拆對角線就得，
-  // DoubleSide 唔理卷向）。顏色成組同一隻（高亮定普通）。
-  // 回傳下一部機嘅頂點偏移。
-  function appendFill(positions, colors, indices, offset, e) {
-    const c = e.corners;
-    const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
-    positions.push(e.apex.x, e.apex.y, e.apex.z);
-    colors.push(...rgb);
-    c.forEach((p) => { positions.push(p.x, p.y, p.z); colors.push(...rgb); });
-    const a = offset, q = offset + 1;
-    for (let i = 0; i < 4; i++) {
-      const j = (i + 1) % 4;
-      indices.push(a, q + i, q + j); // 側面
+  // ---------- 體積求交：視錐 ∩ 房間盒（決定 2e） ----------
+  // 房盒 6 個平面（keepAbove=true 嗰面保留座標 ≥ 界值嗰邊）。
+  const ROOM_PLANES = [
+    { axis: 'x', value: ROOM_BOX.minX, keepAbove: true },
+    { axis: 'x', value: ROOM_BOX.maxX, keepAbove: false },
+    { axis: 'y', value: ROOM_BOX.minY, keepAbove: true },
+    { axis: 'y', value: ROOM_BOX.maxY, keepAbove: false },
+    { axis: 'z', value: ROOM_BOX.minZ, keepAbove: true },
+    { axis: 'z', value: ROOM_BOX.maxZ, keepAbove: false },
+  ];
+  // Sutherland–Hodgman：多邊形逐個平面裁剪。保留頂點次序（卷向
+  // 唔變，填充材質 FrontSide 先至畫得啱）；交點用線性插值計。
+  function clipPolygonToBox(poly) {
+    let out = poly;
+    for (const plane of ROOM_PLANES) {
+      if (!out.length) break;
+      const dist = (p) => plane.keepAbove
+        ? p[plane.axis] - plane.value
+        : plane.value - p[plane.axis];
+      const next = [];
+      for (let i = 0; i < out.length; i++) {
+        const cur = out[i];
+        const prev = out[(i + out.length - 1) % out.length];
+        const dCur = dist(cur), dPrev = dist(prev);
+        if ((dCur >= 0) !== (dPrev >= 0)) {
+          const t = dPrev / (dPrev - dCur);
+          next.push(new THREE.Vector3().lerpVectors(prev, cur, t));
+        }
+        if (dCur >= 0) next.push(cur);
+      }
+      out = next;
     }
-    indices.push(q, q + 2, q + 1, q, q + 3, q + 2); // 遠端（對角 0-2）
-    return offset + 5;
+    return out;
   }
-  // 邊線：apex→四角（4 段）＋遠端四邊（4 段），顏色跟嗰部機
-  function appendEdges(positions, colors, e) {
-    const c = e.corners;
+  // 視錐原始 6 個三角（側面 4 個：apex＋相鄰兩角；遠端 2 個：對角
+  // 0-2，同舊 appendFill 嘅索引同一組）逐個裁剪，裁完嘅多邊形用
+  // 扇形拆三角（[p0, pi, pi+1]，保卷向）。回傳三角陣列（每角三個
+  // Vector3）。視錐完全唔掂個盒嗰陣回傳空陣列——嗰部機冇房內
+  // 覆蓋，唔畫任何嘢（鏡頭標記唔受影響，唔喺呢層）。
+  function clipFrustumToRoom(apex, corners) {
+    const [c0, c1, c2, c3] = corners;
+    const src = [];
+    for (let i = 0; i < 4; i++) src.push([apex, corners[i], corners[(i + 1) % 4]]);
+    src.push([c0, c2, c1], [c0, c3, c2]);
+    const tris = [];
+    for (const tri of src) {
+      const poly = clipPolygonToBox(tri);
+      for (let i = 1; i + 1 < poly.length; i++) tris.push([poly[0], poly[i], poly[i + 1]]);
+    }
+    return tris;
+  }
+
+  // 填充：用裁剪後三角（決定 2e）逐角寫入（非索引三角形湯）。
+  // 裁剪保卷向，FrontSide 材質照畫得啱。顏色成組同一隻。
+  function appendClippedFill(positions, colors, e) {
     const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
-    for (let i = 0; i < 4; i++) {
-      positions.push(e.apex.x, e.apex.y, e.apex.z, c[i].x, c[i].y, c[i].z);
-      colors.push(...rgb, ...rgb);
-      const j = (i + 1) % 4;
-      positions.push(c[i].x, c[i].y, c[i].z, c[j].x, c[j].y, c[j].z);
-      colors.push(...rgb, ...rgb);
+    for (const tri of e.clipped) {
+      for (const v of tri) {
+        positions.push(v.x, v.y, v.z);
+        colors.push(...rgb);
+      }
+    }
+  }
+  // 邊線：裁剪後三角嘅邊（同一部機入面去重——相鄰三角共用邊唔好
+  // 畫兩次，透明線疊色會深咗）。因為邊全部嚟自裁剪後幾何，每段
+  // 線天然喺房界之內，唔再有 apex→角嗰種直穿出界嘅腿。
+  function appendClippedEdges(positions, colors, e) {
+    const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
+    const keyOf = (v) => v.x.toFixed(4) + ',' + v.y.toFixed(4) + ',' + v.z.toFixed(4);
+    const seen = new Set();
+    for (const tri of e.clipped) {
+      for (let i = 0; i < 3; i++) {
+        const a = tri[i], b = tri[(i + 1) % 3];
+        const ka = keyOf(a), kb = keyOf(b);
+        const id = ka < kb ? ka + '|' + kb : kb + '|' + ka;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
+        colors.push(...rgb, ...rgb);
+      }
     }
   }
 
@@ -299,23 +371,26 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     disposeChildren();
     entries = new Map();
     builtHighlightId = null;
+    lastFillPositions = [];
+    lastEdgePositions = [];
     if (!sceneData || !sceneData.cameras.length) { drawMinimap(); return; }
     const occluders = collectOccluders();
     const hiId = highlightIdFor(sceneData);
     builtHighlightId = hiId;
-    const fillPos = [], fillColors = [], fillIdx = [], edgePos = [], edgeColors = [];
+    const fillPos = [], fillColors = [], edgePos = [], edgeColors = [];
     sceneData.cameras.forEach((cam) => {
       const e = computeFrustum(cam, sceneData, occluders);
       e.highlighted = cam.id === hiId;
       entries.set(cam.id, e);
-      appendFill(fillPos, fillColors, fillIdx, fillPos.length / 3, e);
-      appendEdges(edgePos, edgeColors, e);
+      appendClippedFill(fillPos, fillColors, e);
+      appendClippedEdges(edgePos, edgeColors, e);
     });
+    lastFillPositions = fillPos;
+    lastEdgePositions = edgePos;
     if (fillPos.length) {
       const fillGeo = new THREE.BufferGeometry();
       fillGeo.setAttribute('position', new THREE.Float32BufferAttribute(fillPos, 3));
       fillGeo.setAttribute('color', new THREE.Float32BufferAttribute(fillColors, 3));
-      fillGeo.setIndex(fillIdx);
       const fill = new THREE.Mesh(fillGeo, fillMat);
       fill.renderOrder = 5; // 喺實物之後畫，透明混合先啱次序
       fill.frustumCulled = false; // 合併幾何橫跨成個場景，唔好俾包圍球誤殺
@@ -335,7 +410,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   // ---------- 俯視小地圖（2D canvas 靜態重畫） ----------
   // 平面圖：北（-Z，後牆嗰邊）向上；畫房間範圍、兩幅牆、物件平面
   // 佔位（跟旋轉嘅長方形）、人物圓點、每部機嘅視錐平面足跡
-  // （apex＋四角投影去 XZ 按極角排序——截斷後嘅真足跡，唔係理想扇形）。
+  // （裁剪後三角投影去 XZ——同 3D 幾何同一組數，唔出房界）。
   function drawMinimap() {
     if (!minimapEl) return;
     const ctx = minimapEl.getContext('2d');
@@ -384,21 +459,23 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
       ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
       ctx.fill();
     });
-    // 視錐足跡＋鏡頭位
+    // 視錐足跡＋鏡頭位：足跡 = 裁剪後三角（決定 2e）投影去 XZ 逐個
+    // 填（一個 Path2D 一次填晒，唔會疊色）——同 3D 嗰組幾何同一
+    // 來源，足跡天然唔出房界。舊版用 apex＋四角極角排序砌扇形，
+    // 房外 apex 嗰陣成個扇掃出房外（實測出界 2.25 米），已廢。
     sceneData.cameras.forEach((cam) => {
       const e = entries.get(cam.id);
       if (!e) return;
       const ax = px(e.apex.x), ay = py(e.apex.z);
-      const pts = e.corners.map((p) => {
-        const dx = p.x - e.apex.x, dz = p.z - e.apex.z;
-        return { x: px(p.x), y: py(p.z), ang: Math.atan2(dz, dx) };
-      }).sort((a, b) => a.ang - b.ang);
+      const path = new Path2D();
+      for (const tri of e.clipped) {
+        path.moveTo(px(tri[0].x), py(tri[0].z));
+        path.lineTo(px(tri[1].x), py(tri[1].z));
+        path.lineTo(px(tri[2].x), py(tri[2].z));
+        path.closePath();
+      }
       ctx.fillStyle = e.highlighted ? 'rgba(217,123,41,0.35)' : 'rgba(127,178,217,0.25)';
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      pts.forEach((p) => ctx.lineTo(p.x, p.y));
-      ctx.closePath();
-      ctx.fill();
+      ctx.fill(path);
       ctx.fillStyle = e.highlighted ? '#ffa04d' : '#7fb2d9';
       ctx.beginPath();
       ctx.arc(ax, ay, 3.5, 0, Math.PI * 2);
@@ -454,11 +531,17 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     },
     isEnabled() { return enabled; },
     isVisible() { return group.visible; },
-    // 自動測試／除錯用：每部機嘅視錐計算結果（角係截斷後嘅真座標）
+    // 自動測試／除錯用：每部機嘅視錐計算結果（角係截斷後嘅真座標），
+    // 外加最近一次真砌出嚟嘅幾何頂點（fillPositions／linePositions）
+    // ——查修輪四起，界限測試要抽樣「實際畫出嚟」嗰組頂點／邊／面，
+    // 唔准淨用角點或者自己重算一個理想視錐嚟量（嗰種量法放過咗
+    // 邊／面穿界三輪）。
     debugInfo() {
       const out = {
         enabled, visible: group.visible, highlightId: builtHighlightId,
         meshCount: group.children.length, frustums: [],
+        fillPositions: [...lastFillPositions],
+        linePositions: [...lastEdgePositions],
       };
       entries.forEach((e, id) => {
         out.frustums.push({
@@ -468,6 +551,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
           fovDeg: e.fovDeg,
           apex: { x: e.apex.x, y: e.apex.y, z: e.apex.z },
           corners: e.corners.map((p) => ({ x: p.x, y: p.y, z: p.z })),
+          clipped: e.clipped.map((tri) => tri.map((v) => ({ x: v.x, y: v.y, z: v.z }))),
           fullDistances: [...e.fullDistances],
           hitDistances: [...e.hitDistances],
           boxDistances: [...e.boxDistances],
