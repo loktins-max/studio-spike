@@ -19,7 +19,7 @@
 // 驗證一次）」。編輯層同面板都唔准繞過呢條路直接改資料，唔係
 // 驗證同 undo 就會漏。
 import { createRenderLayer, BUDGET } from './render-layer.js';
-import { createCameraLayer } from './camera-layer.js';
+import { createCameraLayer, fovFromFocal, aspectOf } from './camera-layer.js';
 import { createSceneService } from './scene-service.js';
 import { createEditorLayer } from './editor-layer.js';
 import { createEditPanel } from './edit-panel.js';
@@ -31,7 +31,7 @@ import { createSceneStorage } from './storage.js';
 import { createSceneLibrary } from './scene-library.js';
 import { createLibraryPanel } from './library-panel.js';
 import { ASSET_LABEL, ASSET_SIZE, CHARACTER_LABEL } from './asset-catalog.js';
-import { aimAnglesOf, targetPointForAim } from './scene-builder.js';
+import { aimAnglesOf, targetPointForAim, resolveTarget, posOf } from './scene-builder.js';
 import { markBootStep, recordError, registerReportProvider, buildDiagnosticReport, downloadBlobFile, markAppReady } from './diagnostics.js';
 
 markBootStep('主模組開始執行');
@@ -65,6 +65,10 @@ function showError(msg) {
   recordError(msg); // 同步記入診斷層，診斷報告先至齊全
 }
 function hideError() { errEl.style.display = 'none'; }
+// 紅橫額撳得走（查修輪七）：真錯誤要掛住等用家處理，但唔好變成
+// 封死畫面嘅死牌——讀完撳一下就收（診斷層看門狗共用同一個元素，
+// 同一規矩）。錯誤本身已經入咗診斷記錄，收起唔等於冇發生過。
+errEl.addEventListener('click', hideError);
 
 // 短暫提示（toast）：操作提示類（「先切去鏡頭視角」「得返一部唔刪得」
 // 嗰種俾拒＋指引）專用，4.5 秒自動消退。唔好用 showError 出呢類——
@@ -101,6 +105,19 @@ document.addEventListener('visibilitychange', () => {
       toastEl.style.display === 'block' && toastFirstShownAt > 0 &&
       Date.now() > toastFirstShownAt + TOAST_CAP_MS) hideToast();
 });
+
+// 驗證拒絕專用通道（查修輪七，Inori 回報「驗證錯誤停留 >10 秒
+// 撳唔消失」）：場景資料俾驗證擋返（匯入嘅 JSON 唔合格、編輯／
+// 切換套用唔過）唔係 app 壞咗——係嗰份資料要改。舊版呢類一律
+// 行 showError 紅橫額，橫額唔自動收又冇關閉掣，驗證訊息（可以
+// 好長）就掛喺畫面遮住面板，撳極唔走。分返類：驗證拒絕行
+// toast（9 秒總上限自動消退），同時 recordError 入診斷記錄留痕
+// （報告查得返）；#err 紅橫額留俾真失敗（儲存寫入失敗、WebGL、
+// 讀檔失敗嗰啲要掛住等用家處理嘅），嗰類而家亦撳得走（見上）。
+function showValidationNotice(msg) {
+  recordError(msg);
+  showToast(msg);
+}
 
 // 彈出框共用背景（#modalBackdrop）：出圖預覽框同診斷報告框開嗰陣
 // 一齊出（各層自己開），撳背景 = 閂晒兩個框（同撳各自「關閉」掣
@@ -303,7 +320,7 @@ function syncUi() {
 // 入參係「改好嘅新場景 clone」。驗證唔過：出錯誤＋rebuild 還原畫面
 // （編輯層嘅即時預覽可能已經郁咗節點），現有資料同 undo 棧冇郁。
 // 過到：記低改之前嗰份入 undo 棧、視乎需要轉揀選、排自動儲存。
-async function commitEdit(newData, { selectAfter } = {}) {
+async function commitEdit(newData, { selectAfter, coalesceKey } = {}) {
   const before = structuredClone(sceneService.getData());
   // 內容修改時間跟編輯走：唔刷新嘅話，匯出 JSON 入面嘅 updatedAt
   // 永遠停喺場景建立嗰刻，測試者對唔到「最後改動係幾時」（Draya
@@ -312,12 +329,12 @@ async function commitEdit(newData, { selectAfter } = {}) {
   newData.updatedAt = new Date().toISOString();
   const result = await sceneService.applyData(newData);
   if (!result.ok) {
-    showError(result.message);
+    showValidationNotice(result.message);
     sceneService.rebuild();
     return false;
   }
   hideError();
-  history.pushBefore(before);
+  history.pushBefore(before, coalesceKey);
   if (selectAfter !== undefined) editor.selectById(selectAfter);
   syncUi();
   scheduleAutosave();
@@ -341,14 +358,14 @@ async function commitMove(id, x, z) {
 // 唔使鎖定檢查。改完參數（焦距／畫幅／企位）嗰陣，視錐、出圖、
 // 預覽、安全框全部跟資料喺套用嗰刻重計——共用鏡頭層嗰條 FOV
 // 公式，唔會各計各（onSceneChanged 一次過同步晒各層）。
-async function mutateCamera(id, fn) {
+async function mutateCamera(id, fn, coalesceKey) {
   const data = sceneService.getData();
   if (!data || !id) return false;
   const newData = structuredClone(data);
   const cam = (newData.cameras || []).find((c) => c.id === id);
   if (!cam) return false;
   fn(cam, newData);
-  return commitEdit(newData);
+  return commitEdit(newData, { coalesceKey });
 }
 
 // 拖鏡頭標記鬆手：x／z 寫入（y 唔郁——拖移平面跟返鏡頭自己高度，
@@ -367,8 +384,13 @@ async function commitCameraMove(id, x, z) {
 // ——喺左牆後面；切入嗰部機視角成幅黑牆（阿瑤＋Draya 兩邊獨立
 // 撞到）。新機一定要生喺房殼之內，唔好生喺任何牆後面。
 const CAM_SPAWN_AREA = { minX: -2.2, maxX: 2.7, minZ: -1.7, maxZ: 2.7 };
-// 出生偏移（跟現行鏡頭行，逐次加機輪住轉方向，唔好疊死一個位）
-const CAM_SPAWN_OFFSETS = [[0.6, 0.6], [-0.6, 0.6], [-0.6, -0.6], [0.6, -0.6]];
+// 出生候補（查修輪七改）：以基準鏡頭為心，環形半徑逐圈加大
+// （0.85／1.7／2.55 米），每圈 8 個方向。輪六嗰套固定 4 個偏移
+// 循環有疊位缺陷——阿瑤實測連加到鏡頭 6 同鏡頭 1 完全重位、
+// 鏡頭 7 同鏡頭 3 重位：疊住嗰部喺畫面完全隱形，揀唔到又唔知
+// 佢存在。搜尋規則見 addCamera 入面。
+const CAM_SPAWN_RINGS = [0.85, 1.7, 2.55];
+const CAM_SPAWN_MIN_GAP = 0.3; // 新機同任何現有鏡頭嘅最小平面距離（米）
 
 // 加入鏡頭：預設企位要「出得嚟即刻用得」——喺現行鏡頭（揀中嗰部，
 // 冇揀就場景選用嗰部，再冇就第一部）附近偏移少少，再夾入房殼出生
@@ -389,9 +411,26 @@ async function addCamera() {
     data.cameras.find((c) => c.id === data.activeCameraId) || data.cameras[0] || null;
   let spawnX = 2.2, spawnZ = 2.2; // 一部鏡頭都冇嗰陣嘅房內預設位
   if (base) {
-    const [ox, oz] = CAM_SPAWN_OFFSETS[data.cameras.length % CAM_SPAWN_OFFSETS.length];
-    spawnX = clampSpawn(base.position.x + ox, CAM_SPAWN_AREA.minX, CAM_SPAWN_AREA.maxX);
-    spawnZ = clampSpawn(base.position.z + oz, CAM_SPAWN_AREA.minZ, CAM_SPAWN_AREA.maxZ);
+    // 候補搜尋（查修輪七）：逐圈逐方向試，夾入出生範圍之後，
+    // 同任何現有鏡頭平面距離 <0.3 米嘅位跳過（疊位缺陷，見
+    // CAM_SPAWN_RINGS 註解）；全部候補都俾人佔晒（或者基準機
+    // 喺房外、夾完啲位塌埋一齊）就攞成輪入面「離現有鏡頭最遠」
+    // 嗰個候補兜底——點都唔好正疊，但亦唔好因為冇位就加唔到機。
+    let chosen = null, fallback = null, fallbackClear = -Infinity;
+    for (const r of CAM_SPAWN_RINGS) {
+      for (let k = 0; k < 8 && !chosen; k++) {
+        const a = k * Math.PI / 4;
+        const cx = clampSpawn(base.position.x + Math.cos(a) * r, CAM_SPAWN_AREA.minX, CAM_SPAWN_AREA.maxX);
+        const cz = clampSpawn(base.position.z + Math.sin(a) * r, CAM_SPAWN_AREA.minZ, CAM_SPAWN_AREA.maxZ);
+        const clear = Math.min(...data.cameras.map((c) =>
+          Math.hypot(c.position.x - cx, c.position.z - cz)));
+        if (clear > fallbackClear) { fallbackClear = clear; fallback = { x: cx, z: cz }; }
+        if (clear >= CAM_SPAWN_MIN_GAP) chosen = { x: cx, z: cz };
+      }
+      if (chosen) break;
+    }
+    const pick = chosen || fallback;
+    if (pick) { spawnX = pick.x; spawnZ = pick.z; }
   }
   const newCam = {
     id,
@@ -475,9 +514,10 @@ async function renameSelectedCamera(name) {
 // 高度滑桿鬆手：position.y 寫入（街外望入嗰種高低角度靠呢度改；
 // 拖移唔郁 y，兩條路分工喺 editor-layer 檔頭寫明）
 async function commitSelectedCameraHeight(y) {
-  await mutateCamera(editor.getSelectedCameraId(), (cam) => {
+  const id = editor.getSelectedCameraId();
+  await mutateCamera(id, (cam) => {
     cam.position.y = round2(y);
-  });
+  }, 'cam-height:' + id); // 滑桿連續調整合併做一個 undo 步（history 合併鍵）
 }
 
 // 位置數字輸入：x／z 一次過寫入（範圍喺面板嗰邊夾好，同拖鏡頭一致）
@@ -496,20 +536,22 @@ async function commitSelectedCameraPosition(x, z) {
 // 撳得瞄準滑桿，就係要嗰一刻嗰個方向，烘焙係唯一一致嘅語義。
 // 距離照原瞄準距離保留：淨轉方向，唔好順手拉近拉遠。
 async function commitSelectedCameraAim(yawDeg, pitchDeg) {
-  await mutateCamera(editor.getSelectedCameraId(), (cam, data) => {
+  const id = editor.getSelectedCameraId();
+  await mutateCamera(id, (cam, data) => {
     const { distance } = aimAnglesOf(data, cam);
     const tp = targetPointForAim(cam, yawDeg, pitchDeg, distance);
     cam.targetPoint = { x: round2(tp.x), y: round2(tp.y), z: round2(tp.z) };
     delete cam.targetId;
     delete cam.direction;
-  });
+  }, 'cam-aim:' + id); // 方向鍵逐度撳嗰串合併做一個 undo 步（阿瑤回報逐 1° 計）
 }
 
 // 焦距寫入：schema 收 8–300，面板滑桿俾 14–135＋快掣 24/35/50/85
 async function commitSelectedCameraFocal(mm) {
-  await mutateCamera(editor.getSelectedCameraId(), (cam) => {
+  const id = editor.getSelectedCameraId();
+  await mutateCamera(id, (cam) => {
     cam.focalLengthMm = Math.round(mm);
-  });
+  }, 'cam-focal:' + id); // 滑桿連續調整合併做一個 undo 步
 }
 
 // 畫幅寫入：一撳即落實（離散揀，同姿勢掣同一套）；值域由面板限制
@@ -528,7 +570,7 @@ async function commitRotate(deg) {
   const ent = [...newData.objects, ...newData.characters].find((e) => e.id === id);
   if (!ent) return;
   ent.rotationY = deg;
-  await commitEdit(newData);
+  await commitEdit(newData, { coalesceKey: 'rotate:' + id }); // 滑桿連續調整合併做一個 undo 步
 }
 
 // 複製揀中實體（物件＋人物共用）：原位偏移 0.3 米生一份（唔好疊正），
@@ -573,7 +615,7 @@ async function commitScale(scale) {
   const ent = newData.objects.find((o) => o.id === id);
   if (!ent) return;
   ent.scale = round2(scale);
-  await commitEdit(newData);
+  await commitEdit(newData, { coalesceKey: 'scale:' + id }); // 滑桿連續調整合併做一個 undo 步
 }
 
 // 身高寫入：滑桿鬆手嗰刻先行呢度（郁緊嗰陣齋預覽，見
@@ -588,7 +630,7 @@ async function commitHeightScale(scale) {
   const ent = newData.characters.find((c) => c.id === id);
   if (!ent) return;
   ent.heightScale = round2(scale);
-  await commitEdit(newData);
+  await commitEdit(newData, { coalesceKey: 'height:' + id }); // 滑桿連續調整合併做一個 undo 步
 }
 
 // 姿勢套用：工具列姿勢掣一撳即寫入 pose 欄，套用後砌圖層按
@@ -680,10 +722,20 @@ async function addObject(assetId) {
 // 傢俬佔位半徑＝目錄平面尺寸半對角線＋0.3 米邊距（保守：寧願
 // 企遠啲都唔好相交）；地毯平貼地面、企上去好正常，唔計阻擋。
 // 人物阻擋半徑 0.3 米——兩個人中心距要 ≥ 淨空＋0.3，先唔會疊。
+// 鏡頭障礙（查修輪七加，阿瑤 v0.10.7 實測）：舊版淨空冇計鏡頭
+// ——男孩生喺鏡頭 1 視錐入面，喺中景前景擋咗大半個畫面；第 4 人
+// 又生到貼住前人。修法兩樣：(a) 鏡頭點本身＋視錐近段（出鏡頭
+// 2.5 米內嗰截，前景擋鏡最勁嗰段）當障礙——沿視線每 0.6 米放
+// 一個佔位圓，半徑跟嗰點嘅錐體橫闊（tanH × 距離）＋0.25 米邊距；
+// (b) 人物之間 0.55 米改硬性下限：候補位同任何現有人物近過
+// 0.55 米直出局，唔理淨空幾大；全部出局先跌返淨空最大嗰格
+// 兜底（場景塞滿嗰陣都要生到人，唔好靜靜唔加）。
 const CHAR_SPAWN_SPOTS = [];
 for (const sx of [-1.9, -1.0, -0.1, 0.8, 1.7, 2.5]) {
   for (const sz of [-1.4, -0.5, 0.4, 1.3, 2.2]) CHAR_SPAWN_SPOTS.push({ x: sx, z: sz });
 }
+const CHAR_MIN_GAP = 0.55;      // 人物之間硬性最小中心距（米）
+const CAM_NEAR_FRUSTUM_LEN = 2.5; // 視錐近段障礙計到出鏡頭幾遠（米）
 function findCharacterSpawn(data) {
   const blockers = [];
   for (const o of data.objects || []) {
@@ -696,15 +748,37 @@ function findCharacterSpawn(data) {
   for (const c of data.characters || []) {
     blockers.push({ x: c.position.x, z: c.position.z, r: 0.3 });
   }
-  let best = CHAR_SPAWN_SPOTS[0], bestClear = -Infinity;
+  for (const cam of data.cameras || []) {
+    // 鏡頭點：人物唔好生正喺部機前面／隔籬（會成個前景俾佢食晒）
+    blockers.push({ x: cam.position.x, z: cam.position.z, r: 0.55 });
+    // 視錐近段：沿視線（投影去平面）逐段放佔位圓，半徑＝嗰段
+    // 錐體橫闊＋邊距。視線近乎垂直嗰陣平面投影好短，佔位圓
+    // 自然聚喺鏡頭點附近——嗰種機位冇「前方地板」可言，咁計啱。
+    const apex = posOf(cam.position);
+    const dir = resolveTarget(data, cam).sub(apex);
+    const distToTarget = dir.length() || 1;
+    dir.normalize();
+    const tanH = Math.tan(fovFromFocal(cam.focalLengthMm || 35, cam.aspectRatio) * Math.PI / 360) *
+      aspectOf(cam.aspectRatio);
+    const nearLen = Math.min(CAM_NEAR_FRUSTUM_LEN, distToTarget);
+    for (let t = 0.6; t <= nearLen + 1e-6; t += 0.6) {
+      blockers.push({ x: apex.x + dir.x * t, z: apex.z + dir.z * t, r: tanH * t + 0.25 });
+    }
+  }
+  const tooCloseToPerson = (spot) => (data.characters || []).some((c) =>
+    Math.hypot(spot.x - c.position.x, spot.z - c.position.z) < CHAR_MIN_GAP);
+  let best = null, bestClear = -Infinity;
+  let fallback = CHAR_SPAWN_SPOTS[0], fallbackClear = -Infinity;
   for (const spot of CHAR_SPAWN_SPOTS) {
     let clear = Infinity;
     for (const b of blockers) {
       clear = Math.min(clear, Math.hypot(spot.x - b.x, spot.z - b.z) - b.r);
     }
+    if (clear > fallbackClear) { fallbackClear = clear; fallback = spot; }
+    if (tooCloseToPerson(spot)) continue; // 硬性下限：近過 0.55 米直出局
     if (clear > bestClear) { bestClear = clear; best = spot; }
   }
-  return best;
+  return best || fallback;
 }
 
 async function addCharacter(base) {
@@ -865,7 +939,7 @@ async function switchToScene(id) {
   }
   if (!read.data) { showToast('嗰個場景嘅資料唔見咗，冇切換到。'); return; }
   const result = await sceneService.applyData(read.data);
-  if (!result.ok) { showError(result.message); return; }
+  if (!result.ok) { showValidationNotice(result.message); return; } // 存檔資料唔合格＝驗證拒絕，行 toast 通道
   hideError();
   // 目前標記寫唔入要出聲：舊版唔理 setActive 結果，畫面切換咗、
   // 狀態又出「已儲存」，但重開 app 會返去舊場景（查修輪二）
@@ -946,7 +1020,7 @@ async function trashLibraryScene(id) {
     const read = await library.readScene(target.id);
     if (!read.ok || !read.data) { showError('切換唔到去另一個場景，今次刪除取消。'); return; }
     const applied = await sceneService.applyData(read.data);
-    if (!applied.ok) { showError(applied.message); return; }
+    if (!applied.ok) { showValidationNotice(applied.message); return; } // 存檔資料唔合格＝驗證拒絕，行 toast 通道
     const act = await library.setActive(target.id);
     if (!act.ok) {
       noteLibraryFailure();
@@ -1066,7 +1140,12 @@ let saveTimer = null;
 // 要記低真錯誤名／訊息，唔好得 app 自己估嗰句——估句分唔出配額爆、
 // 瀏覽器封鎖定檔案系統問題，隔空冇得斷症。
 const storageStatus = {
-  lastSave: '未有紀錄',
+  // 初始字眼（查修輪七改，Inori 回報誤導）：舊版寫「未有紀錄」，
+  // 報告成句係「最近一次自動儲存未有紀錄」——reload 成功還原
+  // 咗嗰陣都會咁寫，睇落似上次冇存到／存檔唔見咗。其實呢個
+  // 欄位只計「今次開機之後」嘅新儲存，开机還原嗰份唔經呢度。
+  // 改到講明範圍；開機還原成功嗰陣 bootScene 會再寫準啲。
+  lastSave: '未有新紀錄（今次開機後未儲存過；上次嗰份有冇讀返嚟，睇開機記錄）',
   lastErrorName: '',
   lastErrorMessage: '',
   consecutiveFailures: 0,
@@ -1335,7 +1414,7 @@ fileInputEl.addEventListener('change', async (e) => {
   }
   const result = await sceneService.importSceneFromText(text);
   if (!result.ok) {
-    showError(result.message);
+    showValidationNotice(result.message); // 匯入檔唔合格＝驗證拒絕，行 toast 通道（Inori 回報嗰單就係呢度）
     return;
   }
   hideError();
@@ -1385,6 +1464,9 @@ async function bootScene() {
     const result = await sceneService.applyData(stored);
     if (result.ok) {
       markBootStep('已還原上次編輯狀態（自動儲存）');
+      // 診斷報告嘅儲存欄位講準啲（查修輪七）：還原成功但今次
+      // 開機未有新儲存，唔好俾人誤會做儲存失敗／冇存過。
+      storageStatus.lastSave = '未有新紀錄（今次開機後未儲存過；開機嗰陣已成功讀返上次自動儲存嗰份）';
       return result.data;
     }
     recordError('自動儲存嗰份驗證唔合格，改載示範場景：' + result.message);

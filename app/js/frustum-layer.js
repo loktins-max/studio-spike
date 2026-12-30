@@ -97,12 +97,28 @@
 //      高亮靠 vertex colors 分——橙 vs 藍，唔開多份材質），
 //      唔理幾多部機都係 +2 draw calls（示範場景自由視角
 //      20→22，喺 ≤25 預算入面；分開高亮／普通兩組材質要 +4，
-//      會食埋多人物場景嘅預算頭寸，所以唔咁做）。重砌只喺場景
+//      會食埋多人物場景嘅預算頭寸，所以唔咁做）。輪七決定 7 嘅
+//      房殼稜線框另加 +1（共用邊線材質），視錐全開嗰陣總共
+//      +3（示範場景 20→23，仍喺 ≤25 綠線入面）。重砌只喺場景
 //      套用／高亮轉換嗰陣行（唔係逐幀），raycast 每部機 4 條
 //      射線，成本可忽略。俯視小地圖係 2D canvas 靜態重畫
 //      （場景變先重畫），零 WebGL 開銷。
 //   6. 總開關：控制列「視錐顯示」掣，預設開（呢個功能係俾排戲
 //      睇覆蓋範圍用，開 app 就要用，唔好收埋）；關咗連小地圖一齊收。
+//   7. 房殼稜線框（2026-12-30 查修輪七，阿大拍板）：殼界有三面
+//      （前 z=3、右 x=3、頂 2.6）喺 3D 場景入面冇實物——得地板
+//      同兩幅半透明牆。視錐裁剪後有成塊面貼住嗰啲隱形界，透視
+//      投影之後出「地板＋實牆」輪廓最多約 370px，肉眼就係
+//      「視錐伸出房外好遠」（阿瑤 v0.10.7 實測回報；幾何對房殼
+//      量度出界 0.000 冇矛盾——出咗「畫出嚟嗰間房」，冇出殼）。
+//      輪六嗰陣驚加框誤導＋食 draw call 而只喺小地圖畫殼矩形，
+//      3D 嗰邊冇跟，結果測試者繼續當溢出。修法：3D 畫返房殼
+//      12 條稜做一個 LineSegments（+1 draw call），用色跟小地圖
+//      琥珀殼矩形同一視覺語言；3D 線用實線（LineDashedMaterial
+//      要逐段預計距離，唔值嗰個複雜度）。跟視錐同一個 group、
+//      同一組顯隱規則（視錐關／鏡頭視角／出圖擷取一齊收起）：
+//      佢係視錐顯示嘅註腳，唔係場景傢俬，常駐會漏入乾淨圖同
+//      預覽；出圖嗰邊再有像素核實做雙保險（測試套件）。
 //
 // 呢層唔改場景資料、唔入 undo、唔觸發自動儲存——純顯示。
 import * as THREE from '../vendor/three.module.js';
@@ -188,6 +204,33 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
                               // 測試抽樣要量「真畫出嚟」嗰組幾何，唔好靠重算）
   let lastEdgePositions = []; // 同上，邊線段端點
   const raycaster = new THREE.Raycaster();
+
+  // ---------- 房殼稜線框（決定 7） ----------
+  // 房殼 8 隻角（ROOM_BOX 六面交界）＋12 條稜嘅端點對。
+  const SHELL_CORNERS = [
+    [ROOM_BOX.minX, ROOM_BOX.minY, ROOM_BOX.minZ], [ROOM_BOX.maxX, ROOM_BOX.minY, ROOM_BOX.minZ],
+    [ROOM_BOX.maxX, ROOM_BOX.minY, ROOM_BOX.maxZ], [ROOM_BOX.minX, ROOM_BOX.minY, ROOM_BOX.maxZ],
+    [ROOM_BOX.minX, ROOM_BOX.maxY, ROOM_BOX.minZ], [ROOM_BOX.maxX, ROOM_BOX.maxY, ROOM_BOX.minZ],
+    [ROOM_BOX.maxX, ROOM_BOX.maxY, ROOM_BOX.maxZ], [ROOM_BOX.minX, ROOM_BOX.maxY, ROOM_BOX.maxZ],
+  ];
+  const SHELL_EDGES = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7]];
+  const SHELL_COLOR = [0.96, 0.77, 0.26]; // 琥珀 #f5c542，同小地圖殼矩形同一隻色
+  function buildShellFrame() {
+    const pos = [], colors = [];
+    for (const [a, b] of SHELL_EDGES) {
+      pos.push(...SHELL_CORNERS[a], ...SHELL_CORNERS[b]);
+      colors.push(...SHELL_COLOR, ...SHELL_COLOR);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    const frame = new THREE.LineSegments(geo, lineMat); // 共用邊線材質（vertexColors），唔開多份
+    frame.name = 'roomShellFrame';
+    frame.renderOrder = 6;
+    frame.frustumCulled = false;
+    return frame;
+  }
 
   // ---------- 幾何計算 ----------
 
@@ -428,6 +471,10 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
       edges.frustumCulled = false;
       group.add(edges);
     }
+    // 房殼稜線框（決定 7）：有鏡頭就畫，同視錐同 group、同顯隱；
+    // 就算全部視錐都唔掂間房（fillPos 空），個框都要喺——佢標示
+    // 嘅係間房本身嘅界，唔係邊部機嘅覆蓋。
+    group.add(buildShellFrame());
     drawMinimap();
     onDirty();
   }
@@ -576,6 +623,13 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
       const out = {
         enabled, visible: group.visible, highlightId: builtHighlightId,
         meshCount: group.children.length, frustums: [],
+        // 房殼稜線框（決定 7）：測試要核實佢真係喺 group 入面（唔好
+        // 淨係影相睇——同視錐幾何嗰套一樣，要有數攞得出嚟對）
+        shellFrame: {
+          present: group.children.some((c) => c.name === 'roomShellFrame'),
+          segments: SHELL_EDGES.length,
+          box: { ...ROOM_BOX },
+        },
         fillPositions: [...lastFillPositions],
         linePositions: [...lastEdgePositions],
       };

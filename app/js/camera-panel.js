@@ -117,6 +117,12 @@ export function createCameraPanel(callbacks) {
   // 打字中途唔好郁場景；change 先至夾返範圍兼寫入。夾嘅範圍同
   // 編輯層拖鏡頭嗰個 CAM_LIMIT 一致（±5.5 米，俾企出房外望入嚟）。
   const clampCamPos = (v) => Math.max(-5.5, Math.min(5.5, v));
+  // 座標顯示格式化（查修輪七，阿瑤 v0.10.7 實測）：position 原值
+  // 可以係計出嚟嘅長尾浮點（佢見到 X 顯示 0.4000000059604645），
+  // 直接入輸入框會成串俾用家睇。顯示一律去到 3 位小數（毫米級，
+  // 排戲夠用有餘）；資料本身由 main 嗰邊 round2 落實，顯示格式
+  // 同資料精度分開，唔好混埋。
+  const formatCoord = (v) => String(Math.round(Number(v) * 1000) / 1000);
   function commitPositionFromInputs() {
     const x = Number(els.posX.value), z = Number(els.posZ.value);
     if (!Number.isFinite(x) || !Number.isFinite(z)) return; // 打到一半係空／唔係數字就唔好寫
@@ -125,8 +131,8 @@ export function createCameraPanel(callbacks) {
     // （例如 99），要等其他動作觸發 refresh 先見效——而 refresh
     // 嗰陣焦點仲喺框入面又會跳過重寫，睇落似冇夾過（Draya
     // v0.10.6 回報）。數字一落實，框面即刻跟返夾正值。
-    els.posX.value = String(cx);
-    els.posZ.value = String(cz);
+    els.posX.value = formatCoord(cx);
+    els.posZ.value = formatCoord(cz);
     callbacks.onPositionCommit(cx, cz);
   }
   els.posX.addEventListener('change', commitPositionFromInputs);
@@ -177,8 +183,8 @@ export function createCameraPanel(callbacks) {
         const y = cam.position.y || 0;
         els.heightSlider.value = String(Math.max(HEIGHT_MIN, Math.min(HEIGHT_MAX, y)));
         els.heightVal.textContent = formatHeight(y);
-        if (!typing(els.posX)) els.posX.value = String(cam.position.x);
-        if (!typing(els.posZ)) els.posZ.value = String(cam.position.z);
+        if (!typing(els.posX)) els.posX.value = formatCoord(cam.position.x);
+        if (!typing(els.posZ)) els.posZ.value = formatCoord(cam.position.z);
         // 瞄準顯示：按現行瞄準點反算（targetId 瞄住人物嗰陣都計到真方向）
         const aim = aimAnglesOf(data, cam);
         const yaw = Math.max(YAW_MIN, Math.min(YAW_MAX, aim.yawDeg));

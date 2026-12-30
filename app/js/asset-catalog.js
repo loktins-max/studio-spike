@@ -146,10 +146,18 @@ export const CHARACTER_LABEL = {
   boy: '小男孩', girl: '小女孩',
 };
 
-// 人物基底身高（米）：成人約 1.7，小朋友係 8–10 歲身形
+// 人物基底身高（米）：有真 GLB 嗰四個跟返模型幾何包圍盒實測值
+// （查修輪七）：boy 1.3050、girl 1.2849、adult_male 1.7449、
+// adult_female 1.6451。舊常數用設計名義值（boy 1.30／girl 1.28，
+// 唔包頭頂髮蓋嗰 5mm 凸出；成人就反方向差 5mm），面板寫住「實際」
+// 嗰陣同對外宣稱嘅包圍盒數字對唔返——阿瑤 v0.10.7 實測面板讀數
+// 1.280／1.300 對宣稱 1.285／1.305，查證後係我哋口徑混雜，唔係
+// 佢測錯。呢個常數只用於面板讀數、名牌高度同佔位人物砌形，
+// 改佢唔會縮放真模型本體。年輕／年長四個係佔位基底（冇真模型），
+// 數字本身就係定義值，照舊。
 export const CHARACTER_HEIGHT = {
-  adult_male: 1.75, adult_female: 1.65, young_adult_male: 1.72, young_adult_female: 1.62,
-  elderly_male: 1.68, elderly_female: 1.58, boy: 1.3, girl: 1.28,
+  adult_male: 1.745, adult_female: 1.645, young_adult_male: 1.72, young_adult_female: 1.62,
+  elderly_male: 1.68, elderly_female: 1.58, boy: 1.305, girl: 1.285,
 };
 
 // 外觀顏色名 → 佔位色（正式版由素材材質處理，呢度只係俾佔位幾何上色）
