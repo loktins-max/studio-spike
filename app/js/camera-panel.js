@@ -2,8 +2,8 @@
 //
 // 職責：鏡頭編輯嘅 DOM 介面（階段 2 第五塊）——
 //   鏡頭工具列（#camBar，揀中一部鏡頭先出，喺控制列上面）：改名、
-//     高度滑桿、位置 X／Z 數字輸入、焦距滑桿＋常用焦距快掣、
-//     畫幅掣組、複製／刪除；
+//     高度滑桿、位置 X／Z 數字輸入、瞄準滑桿（水平／垂直）、
+//     焦距滑桿＋常用焦距快掣、畫幅掣組、複製／刪除；
 //   控制列嘅「加入鏡頭」掣。
 // 呢版只管顯示同收用家輸入：所有實際改動全部經 callbacks 交返
 // main.js 行唯一通路（clone → 驗證 → 原子套用 → undo → 自動儲存），
@@ -25,9 +25,26 @@
 // （至少留一部，main 嗰邊都會再擋一次）。
 // 焦距滑桿範圍：常用鏡頭段（schema 本身收 8–300，滑桿俾 14–135 呢段
 // 實際排戲用開嘅；要極端值行場景 JSON 改，唔好拉到滑桿兩頭都係廢位）
+//
+// 瞄準滑桿（查修輪六加，兩個測試者都冇得重新瞄準貼邊人物）：
+// 水平（方位角 −180..180）＋垂直（俯仰 −60..60），跟焦距嗰套：
+// input 淨更新數字顯示，change 先寫入。寫入唔係新狀態——main 嗰邊
+// 按角度＋原瞄準距離換算返 targetPoint（換算公式喺 scene-builder
+// 嘅 targetPointForAim，同 resolveTarget 同一出處）；顯示就由
+// aimAnglesOf 按現行瞄準（targetId／targetPoint／預設點）反算，
+// 所以部機用緊邊一級瞄準，滑桿都指住真方向。留意：用家一改瞄準，
+// 部機就由「跟住人物（targetId）」變「固定望住嗰點（targetPoint）」
+// ——係有意嘅烘焙（bake），唔係 bug，理由見 main.js
+// commitSelectedCameraAim。
+import { aimAnglesOf } from './scene-builder.js';
+
 export const FOCAL_MIN = 14;
 export const FOCAL_MAX = 135;
 export const FOCAL_PRESETS = [24, 35, 50, 85];
+export const YAW_MIN = -180;
+export const YAW_MAX = 180;
+export const PITCH_MIN = -60;
+export const PITCH_MAX = 60;
 // 畫幅預設（schema v0.1 aspectRatio enum 原班，順序跟用得多排先）
 export const ASPECT_PRESETS = ['16:9', '9:16', '1:1'];
 // 高度滑桿範圍：0.2 米（貼地低角度）到 3 米（高過牆頭望入嚟）
@@ -37,6 +54,7 @@ export const HEIGHT_MAX = 3;
 // callbacks：onAddCamera()、onRename(name)、
 //   onHeightLive(y)／onHeightCommit(y)、
 //   onPositionCommit(x, z)（數字輸入改完一次過交）、
+//   onAimCommit(yawDeg, pitchDeg)（瞄準滑桿鬆手，一對角度一次過交）、
 //   onFocalCommit(mm)、onAspect(ratio)、
 //   onDuplicate()、onDelete()、
 //   onLayoutChange()（工具列出／收，主程式要重計畫布大細）
@@ -46,6 +64,8 @@ export function createCameraPanel(callbacks) {
     camBar: $('camBar'), nameInput: $('camNameInput'),
     heightSlider: $('camHeightSlider'), heightVal: $('camHeightVal'),
     posX: $('camPosX'), posZ: $('camPosZ'),
+    yawSlider: $('camYawSlider'), yawVal: $('camYawVal'),
+    pitchSlider: $('camPitchSlider'), pitchVal: $('camPitchVal'),
     focalSlider: $('camFocalSlider'), focalVal: $('camFocalVal'),
     focalPresets: $('camFocalPresets'), aspectBtns: $('camAspectBtns'),
     duplicateBtn: $('camDuplicateBtn'), deleteBtn: $('camDeleteBtn'),
@@ -100,10 +120,33 @@ export function createCameraPanel(callbacks) {
   function commitPositionFromInputs() {
     const x = Number(els.posX.value), z = Number(els.posZ.value);
     if (!Number.isFinite(x) || !Number.isFinite(z)) return; // 打到一半係空／唔係數字就唔好寫
-    callbacks.onPositionCommit(clampCamPos(x), clampCamPos(z));
+    const cx = clampCamPos(x), cz = clampCamPos(z);
+    // 夾完即刻寫返入輸入框：唔寫返嘅話，框入面留住用家打嘅原值
+    // （例如 99），要等其他動作觸發 refresh 先見效——而 refresh
+    // 嗰陣焦點仲喺框入面又會跳過重寫，睇落似冇夾過（Draya
+    // v0.10.6 回報）。數字一落實，框面即刻跟返夾正值。
+    els.posX.value = String(cx);
+    els.posZ.value = String(cz);
+    callbacks.onPositionCommit(cx, cz);
   }
   els.posX.addEventListener('change', commitPositionFromInputs);
   els.posZ.addEventListener('change', commitPositionFromInputs);
+
+  // ---------- 瞄準滑桿：input 淨更新顯示，change 一對角度一次過交 ----------
+  // 兩支滑桿係一組（方位＋俯仰先定到一個方向），邊支鬆手都好，
+  // 都係攞晒兩支嘅現值一齊交，唔好交一半留一半。
+  const formatDeg = (v) => Math.round(Number(v)) + '°';
+  els.yawSlider.addEventListener('input', () => {
+    els.yawVal.textContent = formatDeg(els.yawSlider.value);
+  });
+  els.pitchSlider.addEventListener('input', () => {
+    els.pitchVal.textContent = formatDeg(els.pitchSlider.value);
+  });
+  const commitAimFromSliders = () => {
+    callbacks.onAimCommit(Number(els.yawSlider.value), Number(els.pitchSlider.value));
+  };
+  els.yawSlider.addEventListener('change', commitAimFromSliders);
+  els.pitchSlider.addEventListener('change', commitAimFromSliders);
 
   // ---------- 焦距滑桿：input 淨更新顯示，change 先寫入（理由見檔頭） ----------
   const formatFocal = (v) => Math.round(Number(v)) + 'mm';
@@ -136,6 +179,14 @@ export function createCameraPanel(callbacks) {
         els.heightVal.textContent = formatHeight(y);
         if (!typing(els.posX)) els.posX.value = String(cam.position.x);
         if (!typing(els.posZ)) els.posZ.value = String(cam.position.z);
+        // 瞄準顯示：按現行瞄準點反算（targetId 瞄住人物嗰陣都計到真方向）
+        const aim = aimAnglesOf(data, cam);
+        const yaw = Math.max(YAW_MIN, Math.min(YAW_MAX, aim.yawDeg));
+        const pitch = Math.max(PITCH_MIN, Math.min(PITCH_MAX, aim.pitchDeg));
+        els.yawSlider.value = String(Math.round(yaw));
+        els.yawVal.textContent = formatDeg(yaw);
+        els.pitchSlider.value = String(Math.round(pitch));
+        els.pitchVal.textContent = formatDeg(pitch);
         const focal = cam.focalLengthMm || 35;
         els.focalSlider.value = String(Math.max(FOCAL_MIN, Math.min(FOCAL_MAX, focal)));
         els.focalVal.textContent = formatFocal(focal);

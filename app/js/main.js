@@ -31,6 +31,7 @@ import { createSceneStorage } from './storage.js';
 import { createSceneLibrary } from './scene-library.js';
 import { createLibraryPanel } from './library-panel.js';
 import { ASSET_LABEL, ASSET_SIZE, CHARACTER_LABEL } from './asset-catalog.js';
+import { aimAnglesOf, targetPointForAim } from './scene-builder.js';
 import { markBootStep, recordError, registerReportProvider, buildDiagnosticReport, downloadBlobFile, markAppReady } from './diagnostics.js';
 
 markBootStep('主模組開始執行');
@@ -225,7 +226,7 @@ const panel = createEditPanel({
   onToggleHidden: () => { void toggleSelectedFlag('hidden'); },
   onUndo: () => { void doUndo(); },
   onRedo: () => { void doRedo(); },
-  onReset: () => { void doReset(); },
+  onReset: () => onResetPressed(),
   onLayoutChange: () => doLayout(),
   onPanelOpen: () => libraryPanel.close(), // 開清單／加入面板嗰陣閂埋場景庫面板（一 at a time）
 });
@@ -239,6 +240,7 @@ const cameraPanel = createCameraPanel({
   onHeightLive: (y) => editor.cameraHeightLive(y),
   onHeightCommit: (y) => { void commitSelectedCameraHeight(y); },
   onPositionCommit: (x, z) => { void commitSelectedCameraPosition(x, z); },
+  onAimCommit: (yawDeg, pitchDeg) => { void commitSelectedCameraAim(yawDeg, pitchDeg); },
   onFocalCommit: (mm) => { void commitSelectedCameraFocal(mm); },
   onAspect: (ratio) => { void commitSelectedCameraAspect(ratio); },
   onDuplicate: () => { void duplicateSelectedCamera(); },
@@ -294,6 +296,7 @@ function syncUi() {
   cameraPanel.refresh(data, editor.getSelectedCameraId(), {
     canDelete: !!data && (data.cameras || []).length > 1, // 至少留一部（deleteSelectedCamera 會再擋）
   });
+  syncEditViewedCamBtn(); // 揀選變咗，「編輯此鏡頭」掣嘅顯隱要跟
 }
 
 // ---------- 編輯唯一通路 ----------
@@ -302,6 +305,11 @@ function syncUi() {
 // 過到：記低改之前嗰份入 undo 棧、視乎需要轉揀選、排自動儲存。
 async function commitEdit(newData, { selectAfter } = {}) {
   const before = structuredClone(sceneService.getData());
+  // 內容修改時間跟編輯走：唔刷新嘅話，匯出 JSON 入面嘅 updatedAt
+  // 永遠停喺場景建立嗰刻，測試者對唔到「最後改動係幾時」（Draya
+  // v0.10.6 回報）。undo 快照 before 保留舊值——復原連時間一齊返
+  // 轉頭，語意一致。
+  newData.updatedAt = new Date().toISOString();
   const result = await sceneService.applyData(newData);
   if (!result.ok) {
     showError(result.message);
@@ -352,8 +360,20 @@ async function commitCameraMove(id, x, z) {
   });
 }
 
-// 加入鏡頭：預設企位要「出得嚟即刻用得」——場景外圍一圈（跟加入
-// 物件嗰套螺旋，半徑 3 米、高度 1.6 米平視位），望住場景中心
+// 加入鏡頭嘅出生範圍：房殼（同 frustum-layer 房殼口徑一致——後牆
+// 平面 z=-2、左牆平面 x=-2.5、前／右地板邊 +3、頂 2.6）向內縮
+// 0.3 米邊距。查修輪六根因：舊版用半徑 3 米螺旋出機，第三部新機
+// 已經出 (0.26, 1.6, -2.99)——喺後牆後面；第五部出 (-2.95, ·, -0.52)
+// ——喺左牆後面；切入嗰部機視角成幅黑牆（阿瑤＋Draya 兩邊獨立
+// 撞到）。新機一定要生喺房殼之內，唔好生喺任何牆後面。
+const CAM_SPAWN_AREA = { minX: -2.2, maxX: 2.7, minZ: -1.7, maxZ: 2.7 };
+// 出生偏移（跟現行鏡頭行，逐次加機輪住轉方向，唔好疊死一個位）
+const CAM_SPAWN_OFFSETS = [[0.6, 0.6], [-0.6, 0.6], [-0.6, -0.6], [0.6, -0.6]];
+
+// 加入鏡頭：預設企位要「出得嚟即刻用得」——喺現行鏡頭（揀中嗰部，
+// 冇揀就場景選用嗰部，再冇就第一部）附近偏移少少，再夾入房殼出生
+// 範圍（基準機就算俾人拖咗出房外，新機都唔會跟出牆後）；冇任何
+// 鏡頭嗰陣用房內預設位。高度 1.6 米平視、望住場景中心
 // （targetPoint (0,1,0)），35mm／16:9／安全框＋格線開。加完自動
 // 揀中，新嗰部即刻喺鏡頭工具列改得名、改得參數。
 async function addCamera() {
@@ -364,15 +384,22 @@ async function addCamera() {
   let n = data.cameras.length + 1;
   let id = 'cam_' + n;
   while (taken(id)) { n += 1; id = 'cam_' + n; }
-  const idx = data.cameras.length;
-  const angle = idx * 2.4, radius = 3.0;
+  const clampSpawn = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const base = data.cameras.find((c) => c.id === editor.getSelectedCameraId()) ||
+    data.cameras.find((c) => c.id === data.activeCameraId) || data.cameras[0] || null;
+  let spawnX = 2.2, spawnZ = 2.2; // 一部鏡頭都冇嗰陣嘅房內預設位
+  if (base) {
+    const [ox, oz] = CAM_SPAWN_OFFSETS[data.cameras.length % CAM_SPAWN_OFFSETS.length];
+    spawnX = clampSpawn(base.position.x + ox, CAM_SPAWN_AREA.minX, CAM_SPAWN_AREA.maxX);
+    spawnZ = clampSpawn(base.position.z + oz, CAM_SPAWN_AREA.minZ, CAM_SPAWN_AREA.maxZ);
+  }
   const newCam = {
     id,
     name: '鏡頭' + n,
     position: {
-      x: round2(Math.cos(angle) * radius),
+      x: round2(spawnX),
       y: 1.6,
-      z: round2(Math.sin(angle) * radius),
+      z: round2(spawnZ),
     },
     targetPoint: { x: 0, y: 1, z: 0 },
     focalLengthMm: 35,
@@ -458,6 +485,23 @@ async function commitSelectedCameraPosition(x, z) {
   await mutateCamera(editor.getSelectedCameraId(), (cam) => {
     cam.position.x = round2(x);
     cam.position.z = round2(z);
+  });
+}
+
+// 瞄準滑桿鬆手：按新方位／俯仰角＋原瞄準距離，換算返 targetPoint
+// 寫入（換算喺 scene-builder，同 resolveTarget 同一出處，唔另立
+// 平行狀態）。寫入嗰陣清走 targetId 同 direction：resolveTarget
+// 嘅優先級係 targetId 行先，唔清走嘅話改 targetPoint 永遠唔生效；
+// 即係話部機由「跟住人物」烘焙（bake）成「固定望住嗰點」——用家
+// 撳得瞄準滑桿，就係要嗰一刻嗰個方向，烘焙係唯一一致嘅語義。
+// 距離照原瞄準距離保留：淨轉方向，唔好順手拉近拉遠。
+async function commitSelectedCameraAim(yawDeg, pitchDeg) {
+  await mutateCamera(editor.getSelectedCameraId(), (cam, data) => {
+    const { distance } = aimAnglesOf(data, cam);
+    const tp = targetPointForAim(cam, yawDeg, pitchDeg, distance);
+    cam.targetPoint = { x: round2(tp.x), y: round2(tp.y), z: round2(tp.z) };
+    delete cam.targetId;
+    delete cam.direction;
   });
 }
 
@@ -622,10 +666,47 @@ async function addObject(assetId) {
   await commitEdit(newData, { selectAfter: id });
 }
 
-// 加入人物：揀一個基底即入場——企立姿勢、場景中心附近（跟加入
-// 物件同一套細螺旋擺位，唔好同現有實體疊死）、自動揀中方便即刻
-// 拖位同轉姿勢。外觀唔填（砌圖層用返 GLB 出廠色／佔位預設色），
-// 之後要改色行場景 JSON 或者日後嘅外觀 UI，唔喺今塊。
+// 加入人物：揀一個基底即入場——企立姿勢、生喺空地板位（見
+// 下 findCharacterSpawn）、自動揀中方便即刻拖位同轉姿勢。
+// 外觀唔填（砌圖層用返 GLB 出廠色／佔位預設色），之後要改色
+// 行場景 JSON 或者日後嘅外觀 UI，唔喺今塊。
+// ---------- 新人物出生位：揀空地板位 ----------
+// 舊法用場景中心細螺旋（半徑 ≤0.75 米圍住 (0, 0.6)）——中心有
+// 傢俬嗰陣人物直接生喺傢俬入面／同其他人重疊（阿瑤 v0.10.6
+// 回報：女孩同梳化扶手相交、男孩俾成人遮住）。改法：房殼內預
+// 設一格格候補位，逐格計「淨空」＝到最近阻擋物中心距 − 對方
+// 佔位半徑，揀淨空最大嗰格。第一個人去全場最空嗰度；之後嗰啲
+// 因為前人已成阻擋，自然去第二空嘅位——唔使隨機都自動錯開。
+// 傢俬佔位半徑＝目錄平面尺寸半對角線＋0.3 米邊距（保守：寧願
+// 企遠啲都唔好相交）；地毯平貼地面、企上去好正常，唔計阻擋。
+// 人物阻擋半徑 0.3 米——兩個人中心距要 ≥ 淨空＋0.3，先唔會疊。
+const CHAR_SPAWN_SPOTS = [];
+for (const sx of [-1.9, -1.0, -0.1, 0.8, 1.7, 2.5]) {
+  for (const sz of [-1.4, -0.5, 0.4, 1.3, 2.2]) CHAR_SPAWN_SPOTS.push({ x: sx, z: sz });
+}
+function findCharacterSpawn(data) {
+  const blockers = [];
+  for (const o of data.objects || []) {
+    if (o.assetId === 'rug') continue; // 地毯企得人，唔計阻擋
+    const s = ASSET_SIZE[o.assetId];
+    if (!s) continue;
+    const sc = o.scale || 1;
+    blockers.push({ x: o.position.x, z: o.position.z, r: 0.5 * Math.hypot(s.w * sc, s.d * sc) + 0.3 });
+  }
+  for (const c of data.characters || []) {
+    blockers.push({ x: c.position.x, z: c.position.z, r: 0.3 });
+  }
+  let best = CHAR_SPAWN_SPOTS[0], bestClear = -Infinity;
+  for (const spot of CHAR_SPAWN_SPOTS) {
+    let clear = Infinity;
+    for (const b of blockers) {
+      clear = Math.min(clear, Math.hypot(spot.x - b.x, spot.z - b.z) - b.r);
+    }
+    if (clear > bestClear) { bestClear = clear; best = spot; }
+  }
+  return best;
+}
+
 async function addCharacter(base) {
   const data = sceneService.getData();
   if (!data) return;
@@ -639,15 +720,10 @@ async function addCharacter(base) {
     id = 'char_' + base + '_' + n;
   }
   const name = sameBase.length ? label + (sameBase.length + 1) : label;
-  const idx = data.objects.length + data.characters.length;
-  const angle = idx * 2.4, radius = 0.3 + 0.15 * (idx % 4);
+  const spawn = findCharacterSpawn(data);
   const newChar = {
     id, base, name,
-    position: {
-      x: round2(Math.cos(angle) * radius),
-      y: 0,
-      z: round2(0.6 + Math.sin(angle) * radius),
-    },
+    position: { x: spawn.x, y: 0, z: spawn.z },
     rotationY: 0, pose: 'stand', heightScale: 1,
   };
   const newData = structuredClone(data);
@@ -678,6 +754,32 @@ async function doRedo() {
   hideError();
   syncUi();
   scheduleAutosave();
+}
+
+// 回到示範場景要兩步確認（Draya v0.10.6 回報：而家一撳即重置，
+// 撳錯冇得返轉頭——雖然有 undo，都唔應該要人自己發現）。
+// 第一下：掣面變確認字句＋toast 講明後果，5 秒內冇第二下就自動
+// 取消；第二下先真重置。唔用原生 confirm()：自動測試同 app 內
+// 其餘流程都唔使處理系統對話框，風格亦同 app 一致。
+let resetArmed = false;
+let resetArmTimer = null;
+function disarmReset() {
+  resetArmed = false;
+  if (resetArmTimer) { clearTimeout(resetArmTimer); resetArmTimer = null; }
+  const btn = document.getElementById('resetBtn');
+  if (btn) btn.textContent = '回到示範場景';
+}
+function onResetPressed() {
+  if (!resetArmed) {
+    resetArmed = true;
+    const btn = document.getElementById('resetBtn');
+    if (btn) btn.textContent = '真係重置？再撳一次確認';
+    showToast('重置會以示範場景取代目前編輯（之後仍可 undo 復原）——5 秒內再撳一次「回到示範場景」先會執行');
+    resetArmTimer = setTimeout(disarmReset, 5000);
+    return;
+  }
+  disarmReset();
+  void doReset();
 }
 
 // 回到示範場景：經正常編輯通路落實（入 undo、可復原），
@@ -1085,6 +1187,37 @@ function makeViewButtons(data) {
   data.cameras.forEach((cam) => mk(cam.id, cam.name || cam.id));
 }
 
+// 「編輯此鏡頭」掣：喺鏡頭視角嗰陣、而且揀選咗「另一部」機嗰陣
+// 先出。背景（阿瑤 v0.10.6 回報）：入咗鏡頭視角想改嗰部機嘅
+// Z／焦距／瞄準，但鏡頭面板跟「揀選」行——揀咗第二部就出第二
+// 部嘅參數，要返自由視角撳標記先揀得返。切視角唔郁揀選係第四
+// 塊立落嘅不變量（預覽出入驗過），唔可以喺視角掣度順手揀埋；
+// 改俾一個明確掣：用家主動撳，先至揀返而家睇緊嗰部嚟編輯——
+// 揀選變動嚟自明確動作，不變量唔破。冇任何揀選嗰陣唔出呢個
+// 掣：嗰陣根本冇面板開住、冇「錯機」混淆，照舊撳標記／清單
+// 揀就得，亦唔好白白食多一行控制列（面板高度會俾佢壓縮，
+// v0102 套件實測）。
+const editViewedCamBtn = document.getElementById('editViewedCamBtn');
+function syncEditViewedCamBtn() {
+  if (!editViewedCamBtn) return;
+  const view = cameraLayer.getActiveView();
+  const sel = editor.getSelectedCameraId();
+  const show = view !== 'free' && !!sel && sel !== view;
+  editViewedCamBtn.style.display = show ? '' : 'none';
+  if (show) {
+    const data = sceneService.getData();
+    const cam = data && data.cameras.find((c) => c.id === view);
+    editViewedCamBtn.textContent = '編輯此鏡頭（' + (cam ? (cam.name || cam.id) : view) + '）';
+  }
+}
+if (editViewedCamBtn) {
+  editViewedCamBtn.addEventListener('click', () => {
+    const view = cameraLayer.getActiveView();
+    if (view !== 'free') editor.selectCameraById(view);
+    syncEditViewedCamBtn();
+  });
+}
+
 // ---------- 版面（畫布大細跟視角畫幅） ----------
 const controlsEl = document.getElementById('controls');
 // 每塊 sheet 面板嘅固定部分高度（chromeH：標題列＋邊距；人物面板
@@ -1110,6 +1243,7 @@ function doLayout() {
   const anyPanelOpen = sheetPanels.some(({ el }) => el.style.display === 'flex');
   document.body.classList.toggle('sheet-open', anyPanelOpen);
   if (frustumLayer) frustumLayer.setPanelOpen(anyPanelOpen);
+  syncEditViewedCamBtn(); // 視角變咗（切視角／預覽出入經呢度）掣要跟
   // 揀中工具列（實體／鏡頭，互斥唔會同時出）出咗嗰陣會食高度，
   // 畫布要讓位；面板就貼住工具列上面開。面板開住嗰陣工具列俾
   // CSS 收起（body.sheet-open），offsetHeight 自然係 0，唔使另計。
@@ -1154,12 +1288,23 @@ window.addEventListener('resize', doLayout);
 if (window.visualViewport) window.visualViewport.addEventListener('resize', doLayout);
 
 // ---------- HUD（效能讀數，對返預算）＋名牌定位 ----------
+// draw calls 分級顯示（阿大 2026-12-30 拍板，取代舊版「過 25 即紅」
+// 一刀切）：≤25 綠＝流暢保證；26–40 黃＝密場景（弱機可能唔流暢，
+// 要留意）；過 40 先紅＝超預算。舊版 26 就出紅警告，但密場景
+// （便利店場景實測 33）根本係正常使用範圍，一超 25 就紅只會狼嚟
+// 咗冇人理——分級先至分到「保證線」同「真係要驚」嘅界線。
+// 三角形嗰行唔跟分級（冇人回報過三角形密），照舊過線先警告。
 function updateHud() {
   const s = renderLayer.stats();
-  const dcWarn = s.drawCalls > BUDGET.drawCalls ? ' ⚠超預算' : '';
+  const dc = s.drawCalls;
+  const dcTier = dc > BUDGET.drawCallsDense
+    ? ' <span class="hudBad">⚠超預算（過 ' + BUDGET.drawCallsDense + '）</span>'
+    : dc > BUDGET.drawCalls
+      ? ' <span class="hudWarn">⚠密場景（' + (BUDGET.drawCalls + 1) + '–' + BUDGET.drawCallsDense + '，弱機留意）</span>'
+      : ' <span class="hudOk">✓流暢保證</span>';
   const triWarn = s.triangles > BUDGET.triangles ? ' ⚠超預算' : '';
-  hudEl.textContent =
-    'draw calls ' + s.drawCalls + '（預算 ≤' + BUDGET.drawCalls + '）' + dcWarn +
+  hudEl.innerHTML =
+    'draw calls ' + dc + '（預算 ≤' + BUDGET.drawCalls + '）' + dcTier +
     '\n三角形 ' + s.triangles + '（預算 ≤' + BUDGET.triangles + '）' + triWarn +
     '\npixelRatio ' + s.pixelRatio + '（上限 ' + BUDGET.pixelRatioCap + '）';
   editor.updateOverlay(); // 名牌跟鏡頭／揀選郁，逐幀畫完順手更新
@@ -1276,5 +1421,6 @@ window.__libraryActions = {
 window.__cameraActions = {
   addCamera, duplicateSelectedCamera, deleteSelectedCamera, renameSelectedCamera,
   commitSelectedCameraHeight, commitSelectedCameraPosition,
+  commitSelectedCameraAim,
   commitSelectedCameraFocal, commitSelectedCameraAspect, commitCameraMove,
 };

@@ -260,6 +260,36 @@ export function resolveTarget(sceneData, cam) {
   return new THREE.Vector3(0, 1, 0);
 }
 
+// ---------- 鏡頭瞄準角（方位／俯仰）⇄ targetPoint ----------
+// 瞄準嘅真源始終係上面嗰三級（targetId → targetPoint → 預設點），
+// 唔另立平行狀態：鏡頭面板嘅水平／垂直滑桿（查修輪六加）顯示嗰陣
+// 用 aimAnglesOf 由現行瞄準點反算角度；用家改嗰陣用
+// targetPointForAim 按新角度＋原距離寫返 targetPoint（寫入嗰陣
+// main.js 會清走 targetId／direction，唔係俾高優先級嗰級遮住）。
+// 方位角跟 schema rotationY 定義：面向向量 = (−sin θ, 0, cos θ)，
+// θ 收到 (−180, 180]；俯仰角正數 = 望上、負數 = 望落。
+export function aimAnglesOf(sceneData, cam) {
+  const p = posOf(cam.position);
+  const t = resolveTarget(sceneData, cam);
+  const dx = t.x - p.x, dy = t.y - p.y, dz = t.z - p.z;
+  const distance = Math.max(0.3, Math.hypot(dx, dy, dz)); // 距離下限：瞄準點同機身重疊嗰陣都唔好除出怪數
+  let yawDeg = Math.atan2(-dx, dz) * 180 / Math.PI;
+  if (yawDeg <= -180) yawDeg += 360;
+  const pitchDeg = Math.atan2(dy, Math.hypot(dx, dz)) * 180 / Math.PI;
+  return { yawDeg, pitchDeg, distance };
+}
+
+export function targetPointForAim(cam, yawDeg, pitchDeg, distance) {
+  const p = posOf(cam.position);
+  const yaw = yawDeg * Math.PI / 180, pitch = pitchDeg * Math.PI / 180;
+  const cp = Math.cos(pitch);
+  return {
+    x: p.x - Math.sin(yaw) * cp * distance,
+    y: p.y + Math.sin(pitch) * distance,
+    z: p.z + Math.cos(yaw) * cp * distance,
+  };
+}
+
 // ---------- 成個場景 ----------
 
 // 環境預設（日／黃昏／夜＋霧）→ 背景色同燈光強度。

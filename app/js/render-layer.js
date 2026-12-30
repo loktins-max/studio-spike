@@ -5,12 +5,15 @@
 // 呢層唔知場景入面有咩、唔知用邊部鏡頭——每幀畫咩由呼叫方經
 // drawFrame 回調決定（回調回傳要用嘅 camera，呢層負責 render）。
 //
-// 效能預算（項目定落，唔准改）：draw calls ≤25、pixelRatio 上限 2、
+// 效能預算（項目定落，唔准改）：draw calls 分級（≤25 流暢保證、
+// 26–40 密場景黃級、過 40 先算超預算紅級——阿大 2026-12-30 拍板
+// 嘅分級顯示，HUD 跟呢套，見 main.js updateHud）、pixelRatio 上限 2、
 // 按需渲染（冇嘢變就唔畫，唔好開全速迴圈食電）。
 import * as THREE from '../vendor/three.module.js';
 
 export const BUDGET = {
-  drawCalls: 25,       // 每幀 draw calls 上限
+  drawCalls: 25,       // draw calls 流暢保證線（綠級上限）
+  drawCallsDense: 40,  // 密場景黃級上限；過呢條先係超預算（紅級）
   triangles: 25000,    // 場景三角形上限
   pixelRatioCap: 2,    // pixel ratio 上限
 };

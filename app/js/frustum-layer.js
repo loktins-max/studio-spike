@@ -457,6 +457,17 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     ctx.moveTo(px(-2.5), py(-2)); ctx.lineTo(px(2.5), py(-2));
     ctx.moveTo(px(-2.5), py(-2)); ctx.lineTo(px(-2.5), py(2));
     ctx.stroke();
+    // 房殼邊界矩形（視錐裁剪跟嘅有限房殼：x −2.5..3、z −2..3）：
+    // 牆身本身得兩段（後牆去到 x=2.5、左牆去到 z=2），殼界喺牆
+    // 段以外係平面延伸——冇畫出嚟嗰陣，裁到界邊嘅視錐睇落似
+    // 溢出牆外（Draya v0.10.6 建議：畫返房殼邊界等用家知嗰度
+    // 係延伸界）。琥珀虛線同灰色實牆分開，一眼分到邊段係真牆、
+    // 邊段係裁剪界。
+    ctx.strokeStyle = 'rgba(245,197,66,0.75)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(px(-2.5), py(-2), 5.5 * scale, 5 * scale);
+    ctx.setLineDash([]);
     // 物件平面佔位
     (sceneData.objects || []).filter((o) => !o.hidden).forEach((o) => {
       const size = ASSET_SIZE[o.assetId];

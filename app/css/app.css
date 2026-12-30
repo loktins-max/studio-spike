@@ -52,6 +52,12 @@ body { display: flex; align-items: flex-start; justify-content: center; overflow
   background: #2b2f36; border: 1px solid #454b54; border-radius: 8px;
   padding: 8px 10px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
 
+/* draw calls 分級色（阿大 2026-12-30 分級顯示）：綠=流暢保證、
+   黃=密場景弱機留意、紅=超預算。HUD 底色深，三隻色都揀深底睇得清嘅亮度 */
+#hud .hudOk { color: #7ee787; }
+#hud .hudWarn { color: #f5c542; }
+#hud .hudBad { color: #ff7b72; }
+
 /* 底部控制列 */
 #controls { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
@@ -130,11 +136,19 @@ body.previewing #minimap { display: none !important; }
 /* 出圖預覽框：同診斷報告框同一套視覺（置中大面板）；張圖等比縮入框內，
    iOS 下載失敗嗰陣長撳張圖就存到（輸出層會同時嘗試下載） */
 #imageBox { position: fixed; inset: 6% 5%; z-index: 30; display: none; flex-direction: column;
+  align-items: center;
   background: #2b2f36; border: 1px solid #454b54; border-radius: 10px; padding: 14px; }
-#imageBox .reportTitle { font-size: 14px; margin-bottom: 8px; }
-#imagePreview { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #14161a;
+#imageBox .reportTitle { font-size: 14px; margin-bottom: 8px; align-self: flex-start; }
+/* 預覽圖元素盒要貼住圖本身嘅畫幅：舊寫法 width:100%＋flex:1 令
+   元素盒跟成個框嘅闊高，object-fit: contain 喺盒入面留返大條
+   近黑邊（#14161a 底色）——出圖 PNG 本身冇黑邊（實量 1600×900
+   零黑邊），但預覽睇落似圖有 pillarbox（Draya v0.10.6 回報，
+   1920 闊實量每邊 202px）。改：元素盒由圖嘅固有畫幅決定大細
+   （max 限制唔過框），contain 冇空間可留，黑邊消失。 */
+#imagePreview { flex: 0 1 auto; min-height: 0; max-width: 100%; max-height: 100%;
+  object-fit: contain; background: #14161a;
   border: 1px solid #454b54; border-radius: 8px; }
-#imageBox .reportBtns { display: flex; gap: 8px; margin-top: 10px; }
+#imageBox .reportBtns { display: flex; gap: 8px; margin-top: 10px; align-self: stretch; }
 #imageBox button { min-height: 48px; padding: 10px 14px; border-radius: 8px;
   border: 1px solid #454b54; background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }
 
@@ -177,6 +191,7 @@ body.sheet-open #editBar, body.sheet-open #camBar { display: none !important; }
 #editBar .sliderLabel { font-size: 13px; color: #b9bec7; }
 #editBar #rotSlider, #editBar #scaleSlider, #editBar #heightSlider { flex: 1 1 110px; min-height: 48px; accent-color: #d97b29; }
 #editBar #rotVal, #editBar #scaleVal, #editBar #heightVal { font: 13px ui-monospace, Menlo, Consolas, monospace; min-width: 40px; }
+#editBar .heightMeters { font: 13px ui-monospace, Menlo, Consolas, monospace; color: #7ee787; }
 /* 姿勢掣組：跟工具列其他掣同一套樣；而家套用緊嗰個姿勢用 accent 橙標明 */
 #poseGroup { display: contents; }
 #poseBtns { display: contents; }

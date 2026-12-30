@@ -17,7 +17,7 @@
 // UX 規矩（mobile_app_ux）：掣最少 48px 高兼有文字標籤；面板係底部
 // 實色 sheet，最多佔 40% 螢幕高；旋轉用滑桿，唔用兩指扭轉；
 // 刪除單件實體唔使確認對話框（undo 係安全網）。
-import { ASSET_LABEL, CHARACTER_BASES, CHARACTER_LABEL } from './asset-catalog.js';
+import { ASSET_LABEL, CHARACTER_BASES, CHARACTER_HEIGHT, CHARACTER_LABEL } from './asset-catalog.js';
 import { POSE_IDS, POSE_LABEL } from './character-rig.js';
 
 // 旋轉角度正規化去 0–359（schema 收 -360..360，顯示同滑桿用 0–359 最直觀）
@@ -47,6 +47,7 @@ export function createEditPanel(callbacks) {
     rotVal: $('rotVal'), deleteBtn: $('deleteBtn'), lockNote: $('lockNote'),
     scaleLabel: $('scaleLabel'), scaleSlider: $('scaleSlider'), scaleVal: $('scaleVal'),
     heightLabel: $('heightLabel'), heightSlider: $('heightSlider'), heightVal: $('heightVal'),
+    heightMeters: $('heightMeters'),
     poseGroup: $('poseGroup'), poseBtns: $('poseBtns'),
     duplicateBtn: $('duplicateBtn'), lockBtn: $('lockBtn'), hideBtn: $('hideBtn'),
     listPanel: $('listPanel'), objList: $('objList'), addPanel: $('addPanel'),
@@ -174,8 +175,21 @@ export function createEditPanel(callbacks) {
   // 跟旋轉／縮放同一套：input = 郁緊（齋拉節點預覽）；change = 鬆手（先寫入）。
   // 範圍 0.9–1.1 係微調（schema 本身收 0＜x≤2）：唔好用縮放扮小朋友——
   // 小朋友基底係獨立身形，唔係成人壓矮（schema characterBase 描述定死）。
+  // 實際身高讀數（米，三位小數）：基底身高 × heightScale——齋出
+  // 「1.00×」測試者驗證唔到基底係咪真係嗰個數（阿瑤 v0.10.6
+  // 回報）。用三位小數唔用兩位：小朋友基底本身係 1.305／1.285
+  // 米，兩位小數會出 1.30／1.28，同宣稱值對唔上，反而似呃人；
+  // 三位先至原樣對得返（成人 1.650 咁出，冇粉飾）。
+  const formatMeters = (base, scale) => {
+    const h = CHARACTER_HEIGHT[base];
+    return h ? '實際 ' + (h * scale).toFixed(3) + ' 米' : '';
+  };
   els.heightSlider.addEventListener('input', () => {
     els.heightVal.textContent = formatScale(els.heightSlider.value);
+    const ent = entityOf(currentSelectedId);
+    if (ent && ent.kind === '人物') {
+      els.heightMeters.textContent = formatMeters(ent.data.base, Number(els.heightSlider.value));
+    }
     callbacks.onHeightLive(Number(els.heightSlider.value));
   });
   els.heightSlider.addEventListener('change', () => {
@@ -244,6 +258,7 @@ export function createEditPanel(callbacks) {
         els.heightLabel.style.display = charOnlyDisplay;
         els.heightSlider.style.display = charOnlyDisplay;
         els.heightVal.style.display = charOnlyDisplay;
+        els.heightMeters.style.display = charOnlyDisplay;
         els.poseGroup.style.display = charOnlyDisplay;
         if (isObject) {
           const scale = ent.data.scale || 1;
@@ -254,6 +269,7 @@ export function createEditPanel(callbacks) {
           const hs = ent.data.heightScale || 1;
           els.heightSlider.value = String(hs);
           els.heightVal.textContent = formatScale(hs);
+          els.heightMeters.textContent = formatMeters(ent.data.base, hs);
           els.heightSlider.disabled = locked;
           // 姿勢掣：而家嗰個加 .active；鎖定嗰陣成組 disable（姿勢都係改參數）
           const currentPose = ent.data.pose || 'stand';
