@@ -119,6 +119,25 @@
 //      同一組顯隱規則（視錐關／鏡頭視角／出圖擷取一齊收起）：
 //      佢係視錐顯示嘅註腳，唔係場景傢俬，常駐會漏入乾淨圖同
 //      預覽；出圖嗰邊再有像素核實做雙保險（測試套件）。
+//   8. 開放殼面淡出（2026-12-31 查修輪八，阿大拍板）：稜線框
+//      加咗之後，阿瑤同 Inori 仍然先後俾「貼開放殼面嗰啲視錐
+//      面」絆住——前（z=3）／右（x=3）／頂（y=2.6）三幅殼面冇
+//      實物，得框線，視錐成塊面貼住嗰陣投影出實房（地板＋兩幅
+//      實牆）輪廓外，肉眼仍然似溢出（輪七量過最遠約 370px）。
+//      幾何裁剪冇問題（出界 0.000），問題係顯示唔分「貼實面」
+//      同「貼隱形面」。修法：裁剪後嘅三角按貼住邊幅面分兩組——
+//      貼開放殼面（前／右／頂）嗰組淡出（vertex alpha 約實色組
+//      1/3），貼實面（後牆／左牆／地板）同唔貼面嗰啲保持實色。
+//      分組準則（寫明）：一個三角若有 ≥2 個頂點（多數）落喺
+//      同一幅開放殼面嘅容差（1mm）之內，成個三角入淡出組；
+//      邊線跟同一邏輯——一段邊兩個端點同貼一幅開放面先淡出，
+//      跨組邊（例如實面同開放面交界嗰條殼稜）保持實色，唔好
+//      令個界消失。實作唔開多份 mesh：填充同邊線各保持一個
+//      mesh，靠 vertex color 嘅 alpha 通道（itemSize 4）逐角
+//      寫透明度，draw call +0（決定 5 嘅合併原則不變）；稜線框
+//      因為 color 屬性係 itemSize 3，改用自己一份線材質（材質
+//      唔計 draw call）。小地圖足印唔跟淡出：嗰邊有琥珀虛線
+//      殼矩形做界，足跡本身就係俾人睇覆蓋，淡咗反而難讀。
 //
 // 呢層唔改場景資料、唔入 undo、唔觸發自動儲存——純顯示。
 import * as THREE from '../vendor/three.module.js';
@@ -138,6 +157,17 @@ const LENGTH_FLOOR = 0.15;       // 截斷下限：部機貼住障礙物嗰陣�
 // x/z +3、頂係牆高 2.6、底係地板 0。改 scene-builder 房殼尺寸
 // 嗰陣呢度要一齊改。
 const ROOM_BOX = { minX: -2.5, maxX: 3, minY: 0, maxY: 2.6, minZ: -2, maxZ: 3 };
+// 開放殼面（決定 8）：前／右／頂三幅——喺 3D 場景入面冇實物
+// （冇前牆、冇右牆、冇天花），得稜線框標示。貼住呢三幅面嘅
+// 視錐三角要淡出；後（z=-2）／左（x=-2.5）／底（y=0）係實面
+// （真牆／地板），唔喺呢張清單，貼住都保持實色。
+const OPEN_PLANES = [
+  { axis: 'z', value: ROOM_BOX.maxZ }, // 前
+  { axis: 'x', value: ROOM_BOX.maxX }, // 右
+  { axis: 'y', value: ROOM_BOX.maxY }, // 頂
+];
+const PLANE_TOL = 1e-3;  // 「貼住幅面」嘅容差（米）：裁剪交點係插值計出嚟，留 1mm 鬆動
+const FADE_ALPHA = 0.33; // 淡出組 vertex alpha（實色組 = 1）——約 1/3，形狀仲睇得見
 
 // 射線離開房間盒嘅距離（slab 法）：apex 喺盒入面就係出界位；喺盒
 // 外面、射線穿過個盒就係遠邊出口位（街外望入嗰種，唔好截喺入口）；
@@ -193,6 +223,16 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   const lineMat = new THREE.LineBasicMaterial({
     vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false,
   });
+  // 填充／邊線嘅幾何由輪八起用 itemSize 4 嘅 color 屬性（RGB＋
+  // alpha，俾淡出分組用，見決定 8）——Three 見到 itemSize 4 會
+  // 自動開 vertexAlphas，逐角 alpha × 材質 opacity 就係最終
+  // 透明度。稜線框嘅 color 係 itemSize 3，同 itemSize 4 幾何
+  // 唔可以共用同一份材質（shader 定義唔同），所以框用自己一份
+  // 線材質（參數同 lineMat 一致）；材質唔計 draw call，唔影響
+  // 決定 5 嘅合併成本。
+  const frameMat = new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false,
+  });
 
   let enabled = true;      // 總開關（預設開，理由見檔頭）
   let panelOpen = false;   // 有底部 sheet 面板開住（主程式 doLayout 通知）：
@@ -203,6 +243,9 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   let lastFillPositions = []; // 最近一次砌出嘅填充頂點（debugInfo 用：
                               // 測試抽樣要量「真畫出嚟」嗰組幾何，唔好靠重算）
   let lastEdgePositions = []; // 同上，邊線段端點
+  let lastFillAlphas = [];    // 填充逐角 alpha（同 lastFillPositions 逐角對位）：
+                              // 淡出分組係真寫入去嗰組數，測試要攞得出嚟核實
+  let lastEdgeAlphas = [];    // 同上，邊線逐端點 alpha
   const raycaster = new THREE.Raycaster();
 
   // ---------- 房殼稜線框（決定 7） ----------
@@ -225,7 +268,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    const frame = new THREE.LineSegments(geo, lineMat); // 共用邊線材質（vertexColors），唔開多份
+    const frame = new THREE.LineSegments(geo, frameMat); // 自己一份材質（color itemSize 3，見上面註）
     frame.name = 'roomShellFrame';
     frame.renderOrder = 6;
     frame.frustumCulled = false;
@@ -396,20 +439,49 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     return tris;
   }
 
+  // ---------- 開放殼面淡出分組（決定 8） ----------
+  // 點先算「貼住幅開放面」：嗰個座標同幅面嘅值差 ≤ PLANE_TOL。
+  const onOpenPlane = (v, plane) => Math.abs(v[plane.axis] - plane.value) <= PLANE_TOL;
+  // 三角分組（多數頂點準則）：同一幅開放面有 ≥2 個頂點貼住，
+  // 成個三角入淡出組。點解用多數而唔係「有一個掂到就淡」：
+  // 裁剪後貼面嗰塊蓋面三角，頂點必然全數或者多數喺幅面上面；
+  // 得一個頂點掂到幅面嗰啲，多數係視錐自己嘅斜面啱啱掂到界
+  // 角——嗰啲係實打實嘅錐身，淡咗會令成個錐身忽明忽暗。
+  function triTouchesOpenPlane(tri) {
+    for (const plane of OPEN_PLANES) {
+      let n = 0;
+      for (const v of tri) if (onOpenPlane(v, plane)) n++;
+      if (n >= 2) return true;
+    }
+    return false;
+  }
+  // 邊分組：兩個端點同貼同一幅開放面，段邊先入淡出組。跨組
+  // 邊（例如貼實面嗰塊面同貼開放面嗰塊面之間嗰條殼稜）得一
+  // 邊貼住，唔夠數，保持實色——條界線要留得住，唔好成幅淡晒。
+  function edgeTouchesOpenPlane(a, b) {
+    for (const plane of OPEN_PLANES) {
+      if (onOpenPlane(a, plane) && onOpenPlane(b, plane)) return true;
+    }
+    return false;
+  }
+
   // 填充：用裁剪後三角（決定 2e）逐角寫入（非索引三角形湯）。
-  // 裁剪保卷向，FrontSide 材質照畫得啱。顏色成組同一隻。
+  // 裁剪保卷向，FrontSide 材質照畫得啱。顏色 RGB 跟高亮分，
+  // alpha 跟淡出分組分（決定 8）——colors 逐角 4 個數（RGBA）。
   function appendClippedFill(positions, colors, e) {
     const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
-    for (const tri of e.clipped) {
+    e.clipped.forEach((tri, i) => {
+      const alpha = e.clippedFade[i] ? FADE_ALPHA : 1;
       for (const v of tri) {
         positions.push(v.x, v.y, v.z);
-        colors.push(...rgb);
+        colors.push(...rgb, alpha);
       }
-    }
+    });
   }
   // 邊線：裁剪後三角嘅邊（同一部機入面去重——相鄰三角共用邊唔好
   // 畫兩次，透明線疊色會深咗）。因為邊全部嚟自裁剪後幾何，每段
-  // 線天然喺房界之內，唔再有 apex→角嗰種直穿出界嘅腿。
+  // 線天然喺房界之內，唔再有 apex→角嗰種直穿出界嘅腿。alpha
+  // 跟邊分組（決定 8）：貼開放面嗰啲邊同填充一致淡出。
   function appendClippedEdges(positions, colors, e) {
     const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
     const keyOf = (v) => v.x.toFixed(4) + ',' + v.y.toFixed(4) + ',' + v.z.toFixed(4);
@@ -421,8 +493,9 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
         const id = ka < kb ? ka + '|' + kb : kb + '|' + ka;
         if (seen.has(id)) continue;
         seen.add(id);
+        const alpha = edgeTouchesOpenPlane(a, b) ? FADE_ALPHA : 1;
         positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
-        colors.push(...rgb, ...rgb);
+        colors.push(...rgb, alpha, ...rgb, alpha);
       }
     }
   }
@@ -441,6 +514,8 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     builtHighlightId = null;
     lastFillPositions = [];
     lastEdgePositions = [];
+    lastFillAlphas = [];
+    lastEdgeAlphas = [];
     if (!sceneData || !sceneData.cameras.length) { drawMinimap(); return; }
     const occluders = collectOccluders();
     const hiId = highlightIdFor(sceneData);
@@ -449,23 +524,32 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     sceneData.cameras.forEach((cam) => {
       const e = computeFrustum(cam, sceneData, occluders);
       e.highlighted = cam.id === hiId;
+      // 淡出分組（決定 8）：逐個裁剪後三角定組，append 嗰陣跟住
+      // 寫 alpha；兩組三角數留低俾 debugInfo／測試核實分組啱唔啱。
+      e.clippedFade = e.clipped.map(triTouchesOpenPlane);
+      e.fadeTriCount = e.clippedFade.filter(Boolean).length;
+      e.solidTriCount = e.clipped.length - e.fadeTriCount;
       entries.set(cam.id, e);
       appendClippedFill(fillPos, fillColors, e);
       appendClippedEdges(edgePos, edgeColors, e);
     });
     lastFillPositions = fillPos;
     lastEdgePositions = edgePos;
+    // alpha 就喺 RGBA color 陣列入面（逐角第 4 個數），抽返出嚟
+    // 一維陣列俾 debugInfo 對位核實，唔好要測試自己拆 RGBA。
+    lastFillAlphas = fillColors.filter((_, i) => i % 4 === 3);
+    lastEdgeAlphas = edgeColors.filter((_, i) => i % 4 === 3);
     if (fillPos.length) {
       const fillGeo = new THREE.BufferGeometry();
       fillGeo.setAttribute('position', new THREE.Float32BufferAttribute(fillPos, 3));
-      fillGeo.setAttribute('color', new THREE.Float32BufferAttribute(fillColors, 3));
+      fillGeo.setAttribute('color', new THREE.Float32BufferAttribute(fillColors, 4));
       const fill = new THREE.Mesh(fillGeo, fillMat);
       fill.renderOrder = 5; // 喺實物之後畫，透明混合先啱次序
       fill.frustumCulled = false; // 合併幾何橫跨成個場景，唔好俾包圍球誤殺
       group.add(fill);
       const edgeGeo = new THREE.BufferGeometry();
       edgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(edgePos, 3));
-      edgeGeo.setAttribute('color', new THREE.Float32BufferAttribute(edgeColors, 3));
+      edgeGeo.setAttribute('color', new THREE.Float32BufferAttribute(edgeColors, 4));
       const edges = new THREE.LineSegments(edgeGeo, lineMat);
       edges.renderOrder = 6;
       edges.frustumCulled = false;
@@ -632,6 +716,11 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
         },
         fillPositions: [...lastFillPositions],
         linePositions: [...lastEdgePositions],
+        // 淡出分組（決定 8）：逐角／逐端點 alpha，同 positions
+        // 逐個對位——測試要核實「邊啲三角真係淡咗」嗰陣攞呢組
+        // 對返 fillPositions 自己分類，唔好淨睇截圖估。
+        fillAlphas: [...lastFillAlphas],
+        lineAlphas: [...lastEdgeAlphas],
       };
       entries.forEach((e, id) => {
         out.frustums.push({
@@ -642,6 +731,9 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
           apex: { x: e.apex.x, y: e.apex.y, z: e.apex.z },
           corners: e.corners.map((p) => ({ x: p.x, y: p.y, z: p.z })),
           clipped: e.clipped.map((tri) => tri.map((v) => ({ x: v.x, y: v.y, z: v.z }))),
+          // 淡出分組數（決定 8）：solidTris＋fadeTris = clipped 總數
+          solidTris: e.solidTriCount || 0,
+          fadeTris: e.fadeTriCount || 0,
           fullDistances: [...e.fullDistances],
           hitDistances: [...e.hitDistances],
           boxDistances: [...e.boxDistances],
