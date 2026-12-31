@@ -104,7 +104,17 @@
 //      射線，成本可忽略。俯視小地圖係 2D canvas 靜態重畫
 //      （場景變先重畫），零 WebGL 開銷。
 //   6. 總開關：控制列「視錐顯示」掣，預設開（呢個功能係俾排戲
-//      睇覆蓋範圍用，開 app 就要用，唔好收埋）；關咗連小地圖一齊收。
+//      睇覆蓋範圍用，開 app 就要用，唔好收埋）。
+//   6b. 平面圖獨立開關（2026-12-31 查修輪九，阿大拍板「平面圖
+//      都改收摺——預設唔顯示，要用先撳出嚟」）：查修輪八之前
+//      平面圖跟視錐開關一齊出（開 app 就佔住右上角）；輪九起
+//      拆開做獨立開關「平面圖」掣，預設關、唔跨場景保存（每次
+//      開 app 都係關）。揀獨立而唔係「視錐開先有得開」嘅理由：
+//      平面圖畫嘅係成間房嘅企位關係（房殼／物件／人物／鏡頭位
+//      ＋視錐足跡），視錐 3D 形狀關咗都唔影響佢有用；足跡數據
+//      喺 entries 入面計好晒，唔靠 3D 視錐 group 顯隱。顯隱
+//      其餘條件同舊版一樣：自由視角＋有場景＋冇 sheet 面板
+//      開住（讓位）先出。
 //   7. 房殼稜線框（2026-12-30 查修輪七，阿大拍板）：殼界有三面
 //      （前 z=3、右 x=3、頂 2.6）喺 3D 場景入面冇實物——得地板
 //      同兩幅半透明牆。視錐裁剪後有成塊面貼住嗰啲隱形界，透視
@@ -138,6 +148,15 @@
 //      因為 color 屬性係 itemSize 3，改用自己一份線材質（材質
 //      唔計 draw call）。小地圖足印唔跟淡出：嗰邊有琥珀虛線
 //      殼矩形做界，足跡本身就係俾人睇覆蓋，淡咗反而難讀。
+//   9. 高亮主次用 alpha 拉開（2026-12-31 查修輪九，Draya 回報
+//      「揀中機位唔突出」）：查修輪八之前高亮同普通只差色相
+//      （橙 vs 冷藍），兩邊 alpha 完全一樣，多機嗰陣邊部係
+//      揀中嗰部唔夠一眼睇得出。修法：逐角 alpha 再乘一個主次
+//      係數——高亮嗰部 ×1（全實），其餘填充 ×0.55、邊線 ×0.6
+//      （DIM 係數，見下面常數）；同淡出分組（決定 8）相乘共存
+//      （淡出×非高亮 = 最淡嗰角）。平面圖足跡同步拉開：高亮
+//      填充不透明度 0.35→0.5。draw call +0（同一組 mesh／
+//      同一份 vertex alpha 機制）。
 //
 // 呢層唔改場景資料、唔入 undo、唔觸發自動儲存——純顯示。
 import * as THREE from '../vendor/three.module.js';
@@ -168,6 +187,11 @@ const OPEN_PLANES = [
 ];
 const PLANE_TOL = 1e-3;  // 「貼住幅面」嘅容差（米）：裁剪交點係插值計出嚟，留 1mm 鬆動
 const FADE_ALPHA = 0.33; // 淡出組 vertex alpha（實色組 = 1）——約 1/3，形狀仲睇得見
+// 高亮主次係數（決定 9）：非高亮視錐嘅逐角 alpha 乘呢個數，
+// 等揀中嗰部一眼跳出嚟；填充壓多啲（0.55），邊線留多啲
+// （0.6）——邊線係形狀輪廓，壓太盡成個覆蓋圖會散。
+const DIM_FILL = 0.55;
+const DIM_LINE = 0.6;
 
 // 射線離開房間盒嘅距離（slab 法）：apex 喺盒入面就係出界位；喺盒
 // 外面、射線穿過個盒就係遠邊出口位（街外望入嗰種，唔好截喺入口）；
@@ -208,7 +232,8 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
 
   // 共用材質（全層兩隻）：高亮／普通靠 vertex colors 分（見檔頭
   // 決定 5）——未高亮冷藍、高亮 accent 橙（同攝影機標記／揀選環
-  // 同一色系）；不透明度全體一致，靠顏色深淺分主次。
+  // 同一色系）；主次除咗色相，仲靠逐角 alpha 拉開（決定 9：
+  // 非高亮壓暗），材質自己嘅 opacity 係全體上限。
   const COLOR_NORMAL = [0.45, 0.65, 0.85];
   const COLOR_HI = [1.0, 0.58, 0.16];
   const fillMat = new THREE.MeshBasicMaterial({
@@ -235,6 +260,8 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   });
 
   let enabled = true;      // 總開關（預設開，理由見檔頭）
+  let minimapOn = false;   // 平面圖獨立開關（預設關，理由見檔頭決定 6b；
+                           // 唔跨場景／唔保存，每次開 app 都係關）
   let panelOpen = false;   // 有底部 sheet 面板開住（主程式 doLayout 通知）：
                            // 小地圖要讓位隱藏，唔好俾面板遮住（2026-12-28 查修）
   let sceneData = null;    // 目前場景 JSON
@@ -467,11 +494,13 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
 
   // 填充：用裁剪後三角（決定 2e）逐角寫入（非索引三角形湯）。
   // 裁剪保卷向，FrontSide 材質照畫得啱。顏色 RGB 跟高亮分，
-  // alpha 跟淡出分組分（決定 8）——colors 逐角 4 個數（RGBA）。
+  // alpha = 淡出分組（決定 8）× 主次係數（決定 9）——colors
+  // 逐角 4 個數（RGBA）。
   function appendClippedFill(positions, colors, e) {
     const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
+    const dim = e.highlighted ? 1 : DIM_FILL;
     e.clipped.forEach((tri, i) => {
-      const alpha = e.clippedFade[i] ? FADE_ALPHA : 1;
+      const alpha = (e.clippedFade[i] ? FADE_ALPHA : 1) * dim;
       for (const v of tri) {
         positions.push(v.x, v.y, v.z);
         colors.push(...rgb, alpha);
@@ -481,9 +510,11 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   // 邊線：裁剪後三角嘅邊（同一部機入面去重——相鄰三角共用邊唔好
   // 畫兩次，透明線疊色會深咗）。因為邊全部嚟自裁剪後幾何，每段
   // 線天然喺房界之內，唔再有 apex→角嗰種直穿出界嘅腿。alpha
-  // 跟邊分組（決定 8）：貼開放面嗰啲邊同填充一致淡出。
+  // 跟邊分組（決定 8）：貼開放面嗰啲邊同填充一致淡出；再乘
+  // 主次係數（決定 9）。
   function appendClippedEdges(positions, colors, e) {
     const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
+    const dim = e.highlighted ? 1 : DIM_LINE;
     const keyOf = (v) => v.x.toFixed(4) + ',' + v.y.toFixed(4) + ',' + v.z.toFixed(4);
     const seen = new Set();
     for (const tri of e.clipped) {
@@ -493,7 +524,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
         const id = ka < kb ? ka + '|' + kb : kb + '|' + ka;
         if (seen.has(id)) continue;
         seen.add(id);
-        const alpha = edgeTouchesOpenPlane(a, b) ? FADE_ALPHA : 1;
+        const alpha = (edgeTouchesOpenPlane(a, b) ? FADE_ALPHA : 1) * dim;
         positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
         colors.push(...rgb, alpha, ...rgb, alpha);
       }
@@ -641,7 +672,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
         path.lineTo(px(tri[2].x), py(tri[2].z));
         path.closePath();
       }
-      ctx.fillStyle = e.highlighted ? 'rgba(217,123,41,0.35)' : 'rgba(127,178,217,0.25)';
+      ctx.fillStyle = e.highlighted ? 'rgba(217,123,41,0.5)' : 'rgba(127,178,217,0.25)';
       ctx.fill(path);
       ctx.fillStyle = e.highlighted ? '#ffa04d' : '#7fb2d9';
       ctx.beginPath();
@@ -660,9 +691,11 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     const show = enabled && !!sceneData && cameraLayer.getActiveView() === 'free';
     if (group.visible !== show) { group.visible = show; onDirty(); }
     if (minimapEl) {
-      // 小地圖讓位：有 sheet 面板開住嗰陣隱藏（面板收返先出返嚟）——
-      // 窄畫面嗰陣面板同小地圖爭位，遮住咗等於冇咗個參考（Inori 回報）
-      const want = show && !panelOpen ? 'block' : 'none';
+      // 平面圖顯隱（決定 6b）：自己開關開＋有場景＋自由視角＋
+      // 冇 sheet 面板開住（讓位：窄畫面嗰陣面板同平面圖爭位，
+      // 遮住咗等於冇咗個參考，Inori 回報）。唔跟視錐總開關——
+      // 視錐關咗，平面圖（企位關係圖）照出。
+      const want = minimapOn && !!sceneData && cameraLayer.getActiveView() === 'free' && !panelOpen ? 'block' : 'none';
       if (minimapEl.style.display !== want) minimapEl.style.display = want;
     }
   }
@@ -679,6 +712,19 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     });
   }
   syncBtn();
+
+  // 平面圖開關掣（決定 6b）：同視錐掣同一套接法，狀態唔保存
+  const minimapBtn = document.getElementById('minimapBtn');
+  function syncMinimapBtn() { if (minimapBtn) minimapBtn.classList.toggle('active', minimapOn); }
+  if (minimapBtn) {
+    minimapBtn.addEventListener('click', () => {
+      minimapOn = !minimapOn;
+      syncMinimapBtn();
+      syncVisibility();
+      onDirty();
+    });
+  }
+  syncMinimapBtn();
 
   return {
     // 換場景／編輯落實嗰陣叫（main 嘅 onSceneChanged）：成批重砌
@@ -698,6 +744,16 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     },
     isEnabled() { return enabled; },
     isVisible() { return group.visible; },
+    // 平面圖開關（決定 6b）：俾主程式／測試用嘅編程開關，
+    // 跟撳掣同一條路（狀態＋掣面＋顯隱一齊同步）
+    setMinimapOn(v) {
+      minimapOn = !!v;
+      syncMinimapBtn();
+      syncVisibility();
+      onDirty();
+    },
+    isMinimapOn() { return minimapOn; },
+    isMinimapVisible() { return !!minimapEl && minimapEl.style.display === 'block'; },
     // 自動測試／除錯用：每部機嘅視錐計算結果（角係截斷後嘅真座標），
     // 外加最近一次真砌出嚟嘅幾何頂點（fillPositions／linePositions）
     // ——查修輪四起，界限測試要抽樣「實際畫出嚟」嗰組頂點／邊／面，
@@ -706,6 +762,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     debugInfo() {
       const out = {
         enabled, visible: group.visible, highlightId: builtHighlightId,
+        minimapOn, minimapVisible: !!minimapEl && minimapEl.style.display === 'block',
         meshCount: group.children.length, frustums: [],
         // 房殼稜線框（決定 7）：測試要核實佢真係喺 group 入面（唔好
         // 淨係影相睇——同視錐幾何嗰套一樣，要有數攞得出嚟對）

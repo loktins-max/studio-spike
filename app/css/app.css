@@ -58,11 +58,50 @@ body { display: flex; align-items: flex-start; justify-content: center; overflow
 #hud .hudWarn { color: #f5c542; }
 #hud .hudBad { color: #ff7b72; }
 
-/* 底部控制列 */
+/* 底部控制列（控制台） */
 #controls { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
   padding: 8px 8px max(8px, env(safe-area-inset-bottom));
   background: #2b2f36; border-top: 1px solid #454b54; }
+
+/* 控制台收摺＋分類目錄（查修輪九，阿大 2026-12-31 拍板「下面
+   控制台可以收下，跟據唔同功能或工具整到目錄度，要用先顯示」）：
+   - 收起（data-console="closed"，任何闊度）：有 data-group 嘅
+     掣全部收埋，只留 slim bar（場景名／復原／重做／儲存狀態／
+     開關掣＋儲存失敗警告條）——桌面嗰個「頁腳長掛」問題
+     （Draya v0.10.8 回報）喺寬屏一樣收得起。
+   - 分類目錄（#consoleTabs）只喺窄屏出：寬屏展開 = 全組掣
+     照舊一列排晒（桌面操作同舊版一致，唔好整壞）；窄屏展開
+     只出 data-active-group 嗰一組，其餘組收埋，要用邊組撳
+     邊個分類。
+   - 狀態（data-console／data-active-group）由 main.js 管
+     （開關掣／分類掣接線＋開機按闊度定預設：窄屏預設收起）。 */
+#consoleTabs { display: none; }
+#controls[data-console="closed"] [data-group] { display: none; }
+@media (max-width: 768px) {
+  /* 控制列硬頂：展開嗰陣最多 38% 屏高，入面捲動——加埋工具列
+     硬頂（下面），窄屏直向畫布點都有六成以上（查修輪九驗收） */
+  #controls { max-height: 38vh; overflow-y: auto; }
+  #editBar, #camBar { max-height: 34vh; overflow-y: auto; }
+  /* 分類列要企喺展開區第一行（order:-1）：控制台展開嗰陣有
+     硬頂＋入面捲動，分類列排喺流動內容後面嗰陣會俾人捲走咗
+     先見到——佢係成個目錄嘅入口，要一開就見到（v0.11.0 首版
+     截圖覆檢發現：分類列跌咗去捲動區底部） */
+  #controls[data-console="open"] #consoleTabs { display: flex; gap: 8px;
+    flex: 0 0 100%; order: -1; flex-wrap: wrap; }
+  #controls[data-console="open"] [data-group] { display: none; }
+  #controls[data-console="open"][data-active-group="camera"] [data-group="camera"],
+  #controls[data-console="open"][data-active-group="objects"] [data-group="objects"],
+  #controls[data-console="open"][data-active-group="people"] [data-group="people"],
+  #controls[data-console="open"][data-active-group="scene"] [data-group="scene"],
+  #controls[data-console="open"][data-active-group="output"] [data-group="output"],
+  #controls[data-console="open"][data-active-group="system"] [data-group="system"] { display: revert; }
+  /* 分類目錄出嗰陣，視角掣組（#viewBtns）自己一行摺好，
+     唔好俾佢啲掣同其他組掣混喺同一行流嚟流去（只限鏡頭組
+     顯示嗰陣；其他組嗰陣佢跟 data-group 規則收埋） */
+  #controls[data-console="open"][data-active-group="camera"] #viewBtns { display: flex; gap: 8px;
+    flex: 0 0 100%; flex-wrap: wrap; }
+}
 #controls button, #controls label.filebtn {
   min-height: 48px; padding: 10px 14px; border-radius: 8px; border: 1px solid #454b54;
   background: #3a4048; color: #e8e9eb; font-size: 15px; cursor: pointer; }
@@ -93,12 +132,21 @@ body { display: flex; align-items: flex-start; justify-content: center; overflow
   font-size: 11px; color: #9aa1ab; background: rgba(43,47,54,.85);
   padding: 3px 7px; border-radius: 6px; }
 
-/* 俯視小地圖：右上角版本標記下面，實色面板風格；顯隱由視錐層
-   syncVisibility 用 inline display 控制（自由視角＋視錐開先出） */
+/* 俯視平面圖：預設唔顯示，撳「平面圖」掣先浮出嚟（查修輪九
+   改做獨立開關，阿大拍板；開關狀態同顯隱規則喺
+   frustum-layer.js，呢度只管擺位同外觀）。
+   擺位（阿大 2026-12-31 規格）：直向擺頂部一帶、橫向擺角位，
+   唔好壓落畫面中間——兩個方向都用右上角版本標記下面：左上
+   係 HUD 效能讀數嘅固定位，右上只得細版本標記，咁左邊同
+   畫面中間都唔使擋。直向窄屏縮細到 132px，佔嘅只係頂角
+   一細塊。顯隱由視錐層 syncVisibility 用 inline display 控制 */
 #minimap { position: fixed; top: 42px; right: 8px; z-index: 10; display: none;
   pointer-events: none;
   background: #2b2f36; border: 1px solid #454b54; border-radius: 8px; }
 body.previewing #minimap { display: none !important; }
+@media (max-width: 768px) and (orientation: portrait) {
+  #minimap { width: 132px; height: 132px; }
+}
 
 /* 診斷狀態字：撳完報告掣之後喺控制列講返結果（下載到未、後備點做） */
 #diagStatus { font-size: 12px; color: #b9bec7; }
@@ -222,10 +270,12 @@ body.sheet-open #editBar, body.sheet-open #camBar { display: none !important; }
 #camFocalPresets, #camAspectBtns { display: contents; }
 #camBar button.active { background: #d97b29; border-color: #d97b29; color: #fff; }
 
-/* 底部 sheet 面板（清單／加入）：實色、最多 40% 螢幕高、自己捲動；
+/* 底部 sheet 面板（清單／加入）：實色、最多 55% 螢幕高、自己捲動
+   （查修輪九由 40% 放寬：控制台收摺後畫布多返空間；仍然硬性
+   封頂，內容再多都係入面捲，唔會食晒畫面）；
    bottom 由 doLayout 按控制列＋工具列高度計，唔好寫死 */
 .sheetPanel { position: fixed; left: 8px; right: 8px; z-index: 15; display: none;
-  flex-direction: column; max-height: 40vh; background: #2b2f36; overflow: hidden;
+  flex-direction: column; max-height: 55vh; background: #2b2f36; overflow: hidden;
   border: 1px solid #454b54; border-radius: 10px; padding: 10px; }
 .sheetPanel .panelHead { display: flex; align-items: center; justify-content: space-between;
   font-size: 15px; font-weight: 600; margin-bottom: 8px; }

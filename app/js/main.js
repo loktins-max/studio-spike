@@ -245,7 +245,7 @@ const panel = createEditPanel({
   onRedo: () => { void doRedo(); },
   onReset: () => onResetPressed(),
   onLayoutChange: () => doLayout(),
-  onPanelOpen: () => libraryPanel.close(), // 開清單／加入面板嗰陣閂埋場景庫面板（一 at a time）
+  onPanelOpen: () => { libraryPanel.close(); collapseConsoleForPanel(); }, // 開清單／加入面板嗰陣閂埋場景庫面板（一 at a time）＋窄屏收起控制台讓位（查修輪九）
 });
 
 // ---------- 鏡頭面板 ----------
@@ -281,13 +281,14 @@ const libraryPanel = createLibraryPanel({
   onDeleteVersion: (vid) => { void deleteSceneVersion(vid); },
   onExport: () => exportSceneJson(),
   onLayoutChange: () => doLayout(),
-  onOpenPanel: () => panel.closePanels(), // 開場景庫嗰陣閂埋清單／加入面板
+  onOpenPanel: () => { panel.closePanels(); collapseConsoleForPanel(); }, // 開場景庫嗰陣閂埋清單／加入面板＋窄屏收起控制台讓位（查修輪九）
 });
 
 // ---------- 輸出層（階段 2：靜圖輸出＋全螢幕預覽） ----------
 // 出圖／預覽唔經編輯通路（唔改資料、唔入 undo、唔觸發自動儲存）——
 // 只讀現況渲染；掣由輸出層自己接（跟診斷層嗰套）。版面重計要經
 // doLayout（預覽入／出嗰陣控制列顯隱會變，畫布大細要跟住變）。
+let outputStatusSeq = 0; // 出圖狀態字自動清計時序號（見 onStatus）
 const outputLayer = createOutputLayer({
   renderLayer,
   cameraLayer,
@@ -298,6 +299,13 @@ const outputLayer = createOutputLayer({
   onStatus: (msg) => {
     const el = document.getElementById('outputStatus');
     if (el) el.textContent = msg;
+    // 狀態字唔好長掛（查修輪九，Draya「頁腳長掛」批次）：出圖
+    // 完成訊息睇完就算，12 秒後自動清走；有新訊息就重新計時，
+    // 唔會清走啱啱出嗰句。計時器序號防舊計時清新字。
+    const seq = ++outputStatusSeq;
+    setTimeout(() => {
+      if (seq === outputStatusSeq && el) el.textContent = '';
+    }, 12000);
   },
   requestLayout: () => doLayout(),
 });
@@ -368,13 +376,53 @@ async function mutateCamera(id, fn, coalesceKey) {
   return commitEdit(newData, { coalesceKey });
 }
 
+// 改機位之後嘅瞄準提示（查修輪九，Draya 回報「改位置靜靜
+// 重瞄」）：冇釘死目標點（direction）嘅鏡頭，改位置嗰陣瞄準
+// 會跟住重計（目標唔郁、部機郁咗，方向必然變）——行為本身
+// 啱（唔係就變咗改位＝改埋目標），但唔出聲就係「靜靜雞變
+// 咗」。所以落實之後比較前後瞄準角，郁過 1° 以上就出 toast
+// 講明新角度；部機出咗房殼（房外望入）嗰陣順手講埋，唔好
+// 俾用家對住個黑畫面估。出唔出聲嘅準則寫明：角度郁 ≤1°
+// （輸入夾值／湊整嗰種微動）唔嘈，費事拖兩下彈十次。
+async function noteAimAfterMove(id, beforeSnapshot, beforeData) {
+  if (!id || !beforeSnapshot || !beforeData) return;
+  const afterData = sceneService.getData();
+  const afterCam = afterData && afterData.cameras.find((c) => c.id === id);
+  if (!afterCam) return;
+  const before = aimAnglesOf(beforeData, beforeSnapshot);
+  const after = aimAnglesOf(afterData, afterCam);
+  const moved = Math.abs(after.yawDeg - before.yawDeg) > 1 ||
+    Math.abs(after.pitchDeg - before.pitchDeg) > 1;
+  const p = afterCam.position;
+  // 房殼界（同 frustum-layer 房殼口徑一致：後牆 z=-2、左牆
+  // x=-2.5、前／右 +3、頂 2.6）——出咗呢個範圍即係房外望入
+  const outside = p.x < -2.5 || p.x > 3 || p.z < -2 || p.z > 3 || p.y > 2.6;
+  if (!moved && !outside) return;
+  let msg = '';
+  if (moved) {
+    msg = '鏡頭位置改咗，瞄準方向已跟住更新（水平 ' + Math.round(after.yawDeg) +
+      '°／垂直 ' + Math.round(after.pitchDeg) + '°）——想改方向用瞄準滑桿。';
+  }
+  if (outside) msg += (msg ? ' ' : '') + '留意：鏡頭而家喺房外（望入嚟）。';
+  if (msg) showToast(msg);
+}
+// 拖之前攞定嗰部機嘅快照（mutate 會改埋舊 data 入面嗰份，
+// 要比較前後就要先 clone 一份出嚟）
+function cameraSnapshot(id) {
+  const data = sceneService.getData();
+  const cam = data && data.cameras.find((c) => c.id === id);
+  return { data, snapshot: cam ? structuredClone(cam) : null };
+}
+
 // 拖鏡頭標記鬆手：x／z 寫入（y 唔郁——拖移平面跟返鏡頭自己高度，
 // 高度係面板滑桿嘅事，兩條路唔好混埋）
 async function commitCameraMove(id, x, z) {
+  const { data, snapshot } = cameraSnapshot(id);
   await mutateCamera(id, (cam) => {
     cam.position.x = round2(x);
     cam.position.z = round2(z);
   });
+  await noteAimAfterMove(id, snapshot, data);
 }
 
 // 加入鏡頭嘅出生範圍：房殼（同 frustum-layer 房殼口徑一致——後牆
@@ -505,7 +553,17 @@ async function renameSelectedCamera(name) {
   const trimmed = String(name || '').trim();
   if (!trimmed) {
     showToast('鏡頭名唔可以係空白，今次改名取消。');
-    syncUi(); // 面板輸入還原返現名，唔好留住個空白喺度
+    // 輸入框要即刻還原返現名（查修輪九，Draya 實測回報「改名
+    // 留空變空欄」）：舊寫法淨係嗌 syncUi 靠面板 refresh 還原，
+    // 但 refresh 有「輸入框 focus 中唔覆寫」嘅打字保護——用家
+    // 清空嗰陣輸入框多數仲 focus 緊，refresh 會跳過佢，空欄
+    // 就咁留低（意圖啱、機制漏咗呢一步）。拒絕嗰陣喺呢度直接
+    // 寫返現名入框，唔經 refresh；syncUi 照嗌（其他 UI 對齊）。
+    const data = sceneService.getData();
+    const cam = data && data.cameras.find((c) => c.id === id);
+    const input = document.getElementById('camNameInput');
+    if (input && cam) input.value = cam.name || cam.id;
+    syncUi();
     return;
   }
   await mutateCamera(id, (cam) => { cam.name = trimmed; });
@@ -522,18 +580,23 @@ async function commitSelectedCameraHeight(y) {
 
 // 位置數字輸入：x／z 一次過寫入（範圍喺面板嗰邊夾好，同拖鏡頭一致）
 async function commitSelectedCameraPosition(x, z) {
-  await mutateCamera(editor.getSelectedCameraId(), (cam) => {
+  const id = editor.getSelectedCameraId();
+  const { data, snapshot } = cameraSnapshot(id);
+  await mutateCamera(id, (cam) => {
     cam.position.x = round2(x);
     cam.position.z = round2(z);
   });
+  await noteAimAfterMove(id, snapshot, data);
 }
 
 // 瞄準滑桿鬆手：按新方位／俯仰角＋原瞄準距離，換算返 targetPoint
 // 寫入（換算喺 scene-builder，同 resolveTarget 同一出處，唔另立
-// 平行狀態）。寫入嗰陣清走 targetId 同 direction：resolveTarget
-// 嘅優先級係 targetId 行先，唔清走嘅話改 targetPoint 永遠唔生效；
-// 即係話部機由「跟住人物」烘焙（bake）成「固定望住嗰點」——用家
-// 撳得瞄準滑桿，就係要嗰一刻嗰個方向，烘焙係唯一一致嘅語義。
+// 平行狀態）。寫入嗰陣清走 targetId 同 direction：查修輪九起
+// resolveTarget 係 targetPoint 行先（手動優先），唔清 targetId
+// 技術上都生效——但清走先係啱嘅語義：部機由「跟住人物」烘焙
+// （bake）成「固定望住嗰點」，唔好留住一個唔再生效嘅 targetId
+// 喺資料入面誤導之後嘅人（同 JSON 匯出）。用家撳得瞄準滑桿，
+// 就係要嗰一刻嗰個方向，烘焙係唯一一致嘅語義。
 // 距離照原瞄準距離保留：淨轉方向，唔好順手拉近拉遠。
 async function commitSelectedCameraAim(yawDeg, pitchDeg) {
   const id = editor.getSelectedCameraId();
@@ -730,6 +793,15 @@ async function addObject(assetId) {
 // (b) 人物之間 0.55 米改硬性下限：候補位同任何現有人物近過
 // 0.55 米直出局，唔理淨空幾大；全部出局先跌返淨空最大嗰格
 // 兜底（場景塞滿嗰陣都要生到人，唔好靜靜唔加）。
+// 分散計分（查修輪九加，Draya v0.10.8 回報「連續加入嗰陣出
+// 生鏈漂入角落、人物壓人物」）：候補位得 30 格、淨空最大嗰
+// 幾格往往貼埋同一邊，淨計淨空嗰陣連加幾個人會順住同一個
+// 角落排隊（前人成阻擋之後，隔籬嗰格又變最大）。修法：計分
+// 加分散項——「去到最近現有人物嘅距離」（封頂 2 米）× 0.6，
+// 令人傾向散開成間房；硬下限同障礙規則唔變，分散只係同分
+// 附近嘅傾向，唔會為咗散而企入傢俬／鏡頭前面（淨空始終係
+// 主項）。冇現有人物嗰陣分散項劃一 0，第一個人行為同舊版
+// 完全一樣。
 const CHAR_SPAWN_SPOTS = [];
 for (const sx of [-1.9, -1.0, -0.1, 0.8, 1.7, 2.5]) {
   for (const sz of [-1.4, -0.5, 0.4, 1.3, 2.2]) CHAR_SPAWN_SPOTS.push({ x: sx, z: sz });
@@ -767,7 +839,17 @@ function findCharacterSpawn(data) {
   }
   const tooCloseToPerson = (spot) => (data.characters || []).some((c) =>
     Math.hypot(spot.x - c.position.x, spot.z - c.position.z) < CHAR_MIN_GAP);
-  let best = null, bestClear = -Infinity;
+  // 分散項（查修輪九）：去到最近現有人物嘅距離，封頂 2 米
+  const dispersionOf = (spot) => {
+    const chars = data.characters || [];
+    if (!chars.length) return 0;
+    let nearest = Infinity;
+    for (const c of chars) {
+      nearest = Math.min(nearest, Math.hypot(spot.x - c.position.x, spot.z - c.position.z));
+    }
+    return Math.min(nearest, 2.0);
+  };
+  let best = null, bestScore = -Infinity;
   let fallback = CHAR_SPAWN_SPOTS[0], fallbackClear = -Infinity;
   for (const spot of CHAR_SPAWN_SPOTS) {
     let clear = Infinity;
@@ -776,7 +858,8 @@ function findCharacterSpawn(data) {
     }
     if (clear > fallbackClear) { fallbackClear = clear; fallback = spot; }
     if (tooCloseToPerson(spot)) continue; // 硬性下限：近過 0.55 米直出局
-    if (clear > bestClear) { bestClear = clear; best = spot; }
+    const score = clear + 0.6 * dispersionOf(spot);
+    if (score > bestScore) { bestScore = score; best = spot; }
   }
   return best || fallback;
 }
@@ -1335,7 +1418,8 @@ function doLayout() {
   editBarEl.style.bottom = (controlsH + camBarH) + 'px';
   camBarEl.style.bottom = (controlsH + editBarH) + 'px';
   const panelBottomPx = controlsH + barsH + 8;
-  // 面板高度上限：CSS 嘅 40vh 同「面板頂唔好遮住左上角 HUD」兩條
+  // 面板高度上限：CSS 嘅 55vh（查修輪九由 40vh 放寬，控制台
+  // 收摺後畫布多返空間）同「面板頂唔好遮住左上角 HUD」兩條
   // 取細嗰條（HUD 係效能預算讀數，俾面板成塊遮住就睇唔到超唔超
   // 預算），舊下限 100 照舊。但有一個救援情況（v0.10.2 查修）：
   // v0.10.1 live 實測出過事——出圖後控制列脹高，條公式計到得返
@@ -1349,7 +1433,7 @@ function doLayout() {
   // 無論點計有一條硬界唔過得：面板頂至少留 8px（hardCap），
   // 關閉掣永遠喺畫面內。
   const topReserve = Math.ceil(hudEl.getBoundingClientRect().bottom) + 4;
-  const panelMaxByHud = Math.min(Math.round(clientH * 0.4),
+  const panelMaxByHud = Math.min(Math.round(clientH * 0.55),
     clientH - panelBottomPx - topReserve);
   const hardCap = clientH - panelBottomPx - 8;
   sheetPanels.forEach(({ el, chromeH, minH }) => {
@@ -1365,6 +1449,48 @@ function doLayout() {
 window.addEventListener('resize', doLayout);
 // 手機轉向／網址列收起嗰陣 clientWidth 會變，visualViewport 先捉得準
 if (window.visualViewport) window.visualViewport.addEventListener('resize', doLayout);
+
+// ---------- 控制台收摺＋分類目錄（查修輪九） ----------
+// 阿大 2026-12-31 拍板：底部控制台預設收起（留 slim bar），
+// 掣按功能分類入目錄，要用先顯示。顯隱規則喺 CSS（跟
+// #controls 嘅 data-console／data-active-group 屬性行），呢度
+// 只管狀態同接線：
+//   - 開機預設：窄屏（≤768px）收起、寬屏展開（桌面操作唔變）
+//   - 開關掣任何闊度都用得（寬屏收起埋 = Draya 回報「頁腳
+//     長掛」嗰個常駐遮擋嘅出口）
+//   - 分類掣只影響窄屏展開嗰陣出邊組（CSS 規則），寬屏撳咗
+//     冇副作用
+//   - 窄屏嗰陣開 sheet 面板會自動收起控制台（面板同控制台
+//     爭底部空間，唔收嘅話畫布俾兩邊夾到冇咗——面板開嗰陣
+//     畫布要保住六成呢條驗收線就靠呢下）
+const narrowConsoleMq = window.matchMedia('(max-width: 768px)');
+const consoleToggleBtn = document.getElementById('consoleToggleBtn');
+function setConsoleOpen(open) {
+  controlsEl.dataset.console = open ? 'open' : 'closed';
+  if (consoleToggleBtn) {
+    consoleToggleBtn.textContent = open ? '收起控制台' : '開啟控制台';
+  }
+  doLayout();
+}
+function isConsoleOpen() { return controlsEl.dataset.console !== 'closed'; }
+if (consoleToggleBtn) {
+  consoleToggleBtn.addEventListener('click', () => setConsoleOpen(!isConsoleOpen()));
+}
+document.querySelectorAll('[data-group-tab]').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    controlsEl.dataset.activeGroup = tab.dataset.groupTab;
+    document.querySelectorAll('[data-group-tab]').forEach((t) => {
+      t.classList.toggle('active', t === tab);
+    });
+    doLayout();
+  });
+});
+// 面板回調用（宣告喺面板建立之後都冇問題：回調係撳掣嗰陣先行，
+// 嗰陣成個模組已經行完）：窄屏開面板嗰陣收起控制台
+function collapseConsoleForPanel() {
+  if (narrowConsoleMq.matches && isConsoleOpen()) setConsoleOpen(false);
+}
+if (narrowConsoleMq.matches) setConsoleOpen(false);
 
 // ---------- HUD（效能讀數，對返預算）＋名牌定位 ----------
 // draw calls 分級顯示（阿大 2026-12-30 拍板，取代舊版「過 25 即紅」

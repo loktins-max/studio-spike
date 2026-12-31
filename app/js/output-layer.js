@@ -238,19 +238,30 @@ export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneDa
     const data = getSceneData();
     const cams = (data && data.cameras) || [];
     if (!cams.length) { notice('呢個場景冇任何鏡頭，冇總覽圖好出'); return; }
-    // 逐部機出縮圖（capture 自己會還原視角，逐部行冇問題）
-    const thumbs = cams.map((cam) => ({ cam, img: captureCameraImage(cam, THUMB_WIDTH) }));
+    // 格仔佈局（2026-12-31 查修輪九重排；Draya v0.10.8 回報
+    // 「總覽圖多機位版面爛」＋阿瑤 v0.10.4 舊帳：唔同畫幅並排
+    // 嗰陣 9:16 格過大、16:9 太細）：舊版每格一律 THUMB_WIDTH
+    // 闊、高度跟各自畫幅（9:16 = 640×1138、16:9 = 640×360），
+    // 行高俾嗰行最高嗰格定死，橫鏡格嘅標籤浮喺半空、成張圖
+    // 又長又唔齊。改法：每格固定 CELL×CELL 方格，縮圖按格入面
+    // 嘅圖像區（CELL 闊 × IMG_H 高）contain 等比置中（唔拉伸、
+    // 唔裁走），標籤帶固定貼格底（每格同位同高）——邊部打直
+    // 邊部打橫一眼睇得出，版面唔再俾最極端嗰個畫幅綁架。
+    const CELL = THUMB_WIDTH;      // 格邊長（640，同舊版縮圖闊度一致）
+    const LABEL_H = 88;            // 標籤帶高（貼格底）
+    const IMG_H = CELL - LABEL_H;  // 圖像區高（552）
     const cols = cams.length <= 2 ? cams.length : cams.length <= 4 ? 2 : 3;
-    const gap = 16, pad = 16, headerH = 56, labelH = 42;
-    // 每行高度 = 嗰行最高嗰格（唔同畫幅，縮圖高度唔同）
-    const rowHeights = [];
-    thumbs.forEach((t, i) => {
-      const r = Math.floor(i / cols);
-      rowHeights[r] = Math.max(rowHeights[r] || 0, t.img.height + labelH);
+    const gap = 16, pad = 16, headerH = 56;
+    // 逐部機出縮圖（capture 自己會還原視角，逐部行冇問題）：
+    // capture 只收闊度、高跟畫幅等比——闊度取「格闊」同「圖像
+    // 區高 × 畫幅比」較細嗰個，保證成張縮圖入得晒圖像區。
+    const thumbs = cams.map((cam) => {
+      const w = Math.max(2, Math.round(Math.min(CELL, IMG_H * aspectOf(cam.aspectRatio))));
+      return { cam, img: captureCameraImage(cam, w) };
     });
-    const totalW = pad * 2 + cols * THUMB_WIDTH + (cols - 1) * gap;
-    const totalH = pad + headerH +
-      rowHeights.reduce((a, b) => a + b, 0) + (rowHeights.length - 1) * gap + pad;
+    const rows = Math.ceil(thumbs.length / cols);
+    const totalW = pad * 2 + cols * CELL + (cols - 1) * gap;
+    const totalH = pad + headerH + rows * CELL + (rows - 1) * gap + pad;
     const out = document.createElement('canvas');
     out.width = totalW;
     out.height = totalH;
@@ -261,17 +272,22 @@ export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneDa
     ctx.font = '26px system-ui, -apple-system, "PingFang HK", sans-serif';
     ctx.textBaseline = 'middle';
     ctx.fillText(data.name + ' — 全部鏡頭總覽（' + cams.length + ' 部）', pad, pad + headerH / 2);
-    let y = pad + headerH;
     thumbs.forEach((t, i) => {
-      const col = i % cols;
-      if (col === 0 && i > 0) y += rowHeights[Math.floor(i / cols) - 1] + gap;
-      const x = pad + col * (THUMB_WIDTH + gap);
-      ctx.drawImage(t.img, x, y);
+      const x = pad + (i % cols) * (CELL + gap);
+      const y = pad + headerH + Math.floor(i / cols) * (CELL + gap);
+      // 格底（面板色）：方格邊界企理，contain 留白都睇得出係格位
       ctx.fillStyle = PANEL_BG;
-      ctx.fillRect(x, y + t.img.height, THUMB_WIDTH, labelH);
+      ctx.fillRect(x, y, CELL, CELL);
+      // 縮圖置中放入圖像區（格頂落 IMG_H 高嗰截）
+      ctx.drawImage(t.img,
+        x + Math.round((CELL - t.img.width) / 2),
+        y + Math.round((IMG_H - t.img.height) / 2));
+      // 標籤帶：固定貼格底（比格底深一級），字企返帶中間
+      ctx.fillStyle = '#202329';
+      ctx.fillRect(x, y + CELL - LABEL_H, CELL, LABEL_H);
       ctx.fillStyle = TEXT_COLOR;
       ctx.font = '20px system-ui, -apple-system, "PingFang HK", sans-serif';
-      ctx.fillText(camLabel(t.cam), x + 10, y + t.img.height + labelH / 2);
+      ctx.fillText(camLabel(t.cam), x + 12, y + CELL - LABEL_H / 2);
     });
     deliver(out, 'studio-contact-sheet-' + stamp() + '.png', '總覽圖 — ' + data.name);
   }

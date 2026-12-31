@@ -160,6 +160,28 @@ export const CHARACTER_HEIGHT = {
   elderly_male: 1.68, elderly_female: 1.58, boy: 1.305, girl: 1.285,
 };
 
+// 坐姿頭部中心高出坐面幾多（米，人物本地座標、heightScale=1）：
+// 鏡頭用 targetId 瞄坐姿人物嗰陣，瞄準點要落喺頭部先唔切頭
+// （查修輪九，Inori 建議、阿大採納）。數字由建模骨骼表推返出嚟，
+// 唔係估：坐姿 hips 俾 character-rig 降到「坐面＋0.07 大髀餘量」，
+// 頭部部件中心喺 hips 之上嘅距離——成年（tools/build_selfbuilt.py
+// 骨骼表，身高 1.7 米基準）：頭中心 1.57 − hips 0.84 = 0.73，再按
+// 各基底 s=身高/1.7 縮放（adult_female s=1.65/1.7 → 0.7085、
+// adult_male s=1.75/1.7 → 0.7515）；小朋友（build_batch2.py 設計
+// 高度 1.30）：頭中心 1.175 − hips 0.66 = 0.515，girl 再按
+// 1.28/1.30 縮（→ 0.5072）。四個數 = 0.07 ＋ 上面距離。
+// 佔位基底（冇真 GLB）唔用呢張表：佔位坐姿幾何本身就係固定
+// 數砌（坐面 0.45、頭中心 1.16，見 scene-builder
+// buildPlaceholderCharacterNode），瞄準跟返嗰個數，見
+// PLACEHOLDER_SEATED_HEAD_Y。
+export const SEATED_HEAD_ABOVE_SEAT = {
+  adult_male: 0.821, adult_female: 0.779, boy: 0.585, girl: 0.577,
+};
+// 佔位人物坐姿嘅頭部中心高度（人物本地座標）：佔位幾何寫死
+// 坐面 0.45 ＋ 上身 0.55 ＋ 頭中心 0.16 = 1.16，同 supportId 無關
+// （佔位砌法本身唔計 supportId，係既有限制，唔喺呢度扮有）。
+export const PLACEHOLDER_SEATED_HEAD_Y = 1.16;
+
 // 外觀顏色名 → 佔位色（正式版由素材材質處理，呢度只係俾佔位幾何上色）
 export const COLOR_NAME = {
   '紅色': 0xd94a4a, '深藍色': 0x2a3a6a, '藍色': 0x3f7ad9, '啡色': 0x7a4a2a, '白色': 0xf0f0f0,

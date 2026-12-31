@@ -11,8 +11,8 @@ import * as THREE from '../vendor/three.module.js';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { clone as cloneSkinned } from '../vendor/SkeletonUtils.js';
 import { mergeGeometries } from '../vendor/utils/BufferGeometryUtils.js';
-import { ASSET_SIZE, CHARACTER_HEIGHT, OBJECT_GLB, CHARACTER_GLB, colorOf } from './asset-catalog.js';
-import { remapAppearance, applyPose, POSE_PROP, attachHeldProp } from './character-rig.js';
+import { ASSET_SIZE, CHARACTER_HEIGHT, OBJECT_GLB, CHARACTER_GLB, colorOf, SEATED_HEAD_ABOVE_SEAT, PLACEHOLDER_SEATED_HEAD_Y } from './asset-catalog.js';
+import { remapAppearance, applyPose, POSE_PROP, attachHeldProp, DEFAULT_SEAT_Y } from './character-rig.js';
 
 // 場景方位角（度）→ Three.js rotation.y（弧度，反號）
 export const rotY = (deg) => -(deg || 0) * Math.PI / 180;
@@ -245,23 +245,58 @@ function buildCameraMarker(cam, targetPos) {
   return group;
 }
 
-// 攝影機對準邊度：targetId 指住嘅人物／物件嘅胸口／中心高度，
-// 或者 targetPoint；兩樣都冇就望場景中心。
+// 坐姿人物嘅瞄準高度（世界座標，要加落人物原點 y 嘅偏移）：
+// 回傳「頭部中心」嘅高度偏移，等 targetId 瞄坐姿人物嗰陣預設
+// 瞄頭，唔再切頭（查修輪九；Inori 提出、阿大 2026-12-31 採納）。
+// 舊版一律 +0.95（約胸口位）：企姿冇事，但坐姿頭頂去到坐面
+// ＋約 0.90，焦距一長／距離一近就切頭——實測（頭骨投影量法，
+// 查修輪九套件）：85mm 喺 1.05 米距離瞄坐姿人物，頭頂出界
+// −89.1%（成個頭喺畫面外）；50mm 中景（睡房結尾鏡 cam_1）
+// 頭頂空間得 10.9%，貼近上沿、冇險切但冇餘量。修後同一量法：
+// 85mm +9.23%（入 8–10% 目標帶）、睡房 cam_1 40.1%。
+// （註：本輪第一版探針未刷新鏡頭逆矩陣，量過 −7.3% 嗰啲假數，
+// 已用修正探針重錄基線，假數冇入任何記錄——量法見套件檔頭。）
+// 真模型：坐面高度跟砌圖同一出處（supportId 查支撐物 seat、
+// 冇就預設 0.45）＋頭中心高出坐面（asset-catalog
+// SEATED_HEAD_ABOVE_SEAT，骨骼表推算），再乘 heightScale——
+// 砌圖嗰邊 group.scale.y 就係咁縮，瞄準跟返同一套先對得返
+// 畫出嚟嗰個頭。佔位人物：幾何本身寫死（頭中心 1.16、唔計
+// supportId、唔食 heightScale），瞄準照跟嗰個數，唔扮精確。
+export function seatedHeadAimOffsetY(sceneData, ch) {
+  if (!CHARACTER_GLB[ch.base]) return PLACEHOLDER_SEATED_HEAD_Y;
+  const seatLocalY = seatLocalYFor(sceneData, ch) ?? DEFAULT_SEAT_Y;
+  return (seatLocalY + (SEATED_HEAD_ABOVE_SEAT[ch.base] ?? 0.78)) * (ch.heightScale || 1);
+}
+
+// 攝影機對準邊度：targetPoint（用家手動定落嘅點）行先 →
+// targetId 指住嘅實體（人物跟姿勢計瞄準高度、物件用中心
+// 高度）→ 場景中心。
+// 優先序（查修輪九改）：targetPoint 係明確手動指定，手動永遠
+// 優先過自動跟隨——舊版 targetId 行先，兩欄同場嗰陣手寫嘅
+// targetPoint 會俾 targetId 遮住，改極都唔生效。app 自己嘅
+// 流程唔會兩欄同場（瞄準滑桿寫入嗰陣會清走 targetId，見
+// main.js commitSelectedCameraAim），翻轉只影響手寫 JSON 嗰啲
+// 兩欄齊全嘅機，語義以「手動優先」為準，Inori 四點驗收 (b)。
 export function resolveTarget(sceneData, cam) {
+  if (cam.targetPoint) return posOf(cam.targetPoint);
   if (cam.targetId && sceneData) {
     const ent = [...sceneData.characters, ...sceneData.objects].find((x) => x.id === cam.targetId);
     if (ent) {
       const p = posOf(ent.position);
-      p.y += ent.base ? (ent.pose === 'sit' ? 0.95 : 1.35) : (ASSET_SIZE[ent.assetId]?.h || 0.5) / 2;
+      if (ent.base) {
+        p.y += ent.pose === 'sit' ? seatedHeadAimOffsetY(sceneData, ent) : 1.35;
+      } else {
+        p.y += (ASSET_SIZE[ent.assetId]?.h || 0.5) / 2;
+      }
       return p;
     }
   }
-  if (cam.targetPoint) return posOf(cam.targetPoint);
   return new THREE.Vector3(0, 1, 0);
 }
 
 // ---------- 鏡頭瞄準角（方位／俯仰）⇄ targetPoint ----------
-// 瞄準嘅真源始終係上面嗰三級（targetId → targetPoint → 預設點），
+// 瞄準嘅真源始終係上面嗰三級（targetPoint → targetId → 預設點，
+// 查修輪九起手動點行先，見 resolveTarget 註），
 // 唔另立平行狀態：鏡頭面板嘅水平／垂直滑桿（查修輪六加）顯示嗰陣
 // 用 aimAnglesOf 由現行瞄準點反算角度；用家改嗰陣用
 // targetPointForAim 按新角度＋原距離寫返 targetPoint（寫入嗰陣

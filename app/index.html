@@ -202,7 +202,17 @@
     </div>
   </div>
 
-  <div id="controls">
+  <!-- 底部控制台（查修輪九改成收摺＋分類目錄，阿大拍板）：
+       預設唔好長期食住畫布——收起嗰陣只留一條 slim bar（場景名／
+       復原／重做／儲存狀態／控制台開關掣），其餘掣按功能分類
+       （data-group：camera／objects／people／scene／output／system），
+       撳開控制台＋撳入分類先出嗰組掣。寬屏預設展開＋全組可見
+       （桌面操作唔變），窄屏（≤768px）預設收起、展開只出揀中
+       分類嗰組；開關同分類嘅實際顯隱規則喺 css/app.css，
+       狀態屬性（data-console／data-active-group）由 main.js 管。
+       冇 data-group 嘅元素（警告條／場景名／復原／重做／儲存
+       狀態／開關掣）係 slim bar 常駐成員，收起嗰陣都喺度。 -->
+  <div id="controls" data-console="open" data-active-group="camera">
     <!-- 儲存失敗警告條：平時隱藏；IndexedDB 寫唔入嗰陣出嚟（成行），
          俾用家即刻匯出 JSON 保住手頭場景，唔好靜靜唔見咗 -->
     <div id="storageWarn">
@@ -210,28 +220,38 @@
       <button id="storageWarnExportBtn" type="button">匯出 JSON</button>
     </div>
     <span id="sceneName"></span>
-    <span id="viewBtns"></span>
-    <button id="editViewedCamBtn" type="button" style="display:none">編輯此鏡頭</button>
-    <button id="addCamBtn" type="button">加入鏡頭</button>
+    <span id="viewBtns" data-group="camera"></span>
+    <button id="editViewedCamBtn" type="button" style="display:none" data-group="camera">編輯此鏡頭</button>
+    <button id="addCamBtn" type="button" data-group="camera">加入鏡頭</button>
     <button id="undoBtn" type="button">復原</button>
     <button id="redoBtn" type="button">重做</button>
-    <button id="listBtn" type="button">物件清單</button>
-    <button id="addBtn" type="button">加入物件</button>
-    <button id="addCharBtn" type="button">加入人物</button>
-    <button id="libraryBtn" type="button">場景庫</button>
+    <button id="listBtn" type="button" data-group="objects">物件清單</button>
+    <button id="addBtn" type="button" data-group="objects">加入物件</button>
+    <button id="addCharBtn" type="button" data-group="people">加入人物</button>
+    <button id="libraryBtn" type="button" data-group="scene">場景庫</button>
     <span id="saveState">已儲存</span>
+    <button id="consoleToggleBtn" type="button">收起控制台</button>
+    <div id="consoleTabs">
+      <button type="button" data-group-tab="camera" class="active">鏡頭</button>
+      <button type="button" data-group-tab="objects">物件</button>
+      <button type="button" data-group-tab="people">人物</button>
+      <button type="button" data-group-tab="scene">場景</button>
+      <button type="button" data-group-tab="output">出圖</button>
+      <button type="button" data-group-tab="system">系統</button>
+    </div>
     <span class="spacer"></span>
-    <label class="filebtn">揀場景 JSON<input id="fileInput" type="file" accept=".json,application/json" hidden></label>
-    <button id="resetBtn" type="button">回到示範場景</button>
-    <button id="cleanPngBtn" type="button">出乾淨圖</button>
-    <button id="commImgBtn" type="button">出通訊圖</button>
-    <button id="contactSheetBtn" type="button">出總覽圖</button>
-    <button id="previewBtn" type="button">全螢幕預覽</button>
-    <button id="frustumBtn" type="button" class="active">視錐顯示</button>
-    <span id="outputStatus"></span>
-    <button id="diagDownloadBtn" type="button">下載診斷報告</button>
-    <button id="diagShowBtn" type="button">顯示報告全文</button>
-    <span id="diagStatus"></span>
+    <label class="filebtn" data-group="scene">揀場景 JSON<input id="fileInput" type="file" accept=".json,application/json" hidden></label>
+    <button id="resetBtn" type="button" data-group="scene">回到示範場景</button>
+    <button id="cleanPngBtn" type="button" data-group="output">出乾淨圖</button>
+    <button id="commImgBtn" type="button" data-group="output">出通訊圖</button>
+    <button id="contactSheetBtn" type="button" data-group="output">出總覽圖</button>
+    <button id="previewBtn" type="button" data-group="camera">全螢幕預覽</button>
+    <button id="frustumBtn" type="button" class="active" data-group="camera">視錐顯示</button>
+    <button id="minimapBtn" type="button" data-group="camera">平面圖</button>
+    <span id="outputStatus" data-group="system"></span>
+    <button id="diagDownloadBtn" type="button" data-group="system">下載診斷報告</button>
+    <button id="diagShowBtn" type="button" data-group="system">顯示報告全文</button>
+    <span id="diagStatus" data-group="system"></span>
   </div>
 
 <!-- 診斷層要排喺主模組之前獨立載入：main.js 死咗嗰陣佢已經行咗、照樣出聲 -->
