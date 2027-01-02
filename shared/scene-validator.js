@@ -1,7 +1,7 @@
 // 攝影棚 — 場景 JSON 驗證器（spike 同編輯器 app 共用）
 //
 // 用途：任何場景 JSON 喺「套用」之前（匯入檔案、貼上 AI 回覆、開舊檔）
-// 都要先過呢關，對照場景 schema（schema/scene-schema-v0.1.json）逐項檢查。
+// 都要先過呢關，對照場景 schema（schema/scene-schema-v0.2.json）逐項檢查。
 // 唔合格就成份擋住、出清楚嘅錯誤訊息，唔好套用半截場景——呢個係項目
 // 定落嘅「驗證咗先套用」原則（階段 0 review should-fix #2）。
 //
