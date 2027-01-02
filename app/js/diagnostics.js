@@ -25,8 +25,12 @@ import { APP_NAME, APP_VERSION, APP_BUILD_DATE, APP_VERSION_LINE } from './versi
 // ---------- 記錄（同時放 window，方便自動測試同真機查閱） ----------
 const bootLog = [];      // 開機里程碑：行到邊步，一步一行
 const bootErrors = [];   // 錯誤記錄：捕捉到嘅錯誤＋主程式報嘅錯誤
+const bootNotes = [];    // 提示記錄：唔係錯誤、但值得留痕嘅操作提示
+                         //（例如自由視角撳出圖俾人引去揀鏡頭——嗰下
+                         // 提示如果唔留痕，測試者覆述唔返，查修輪十）
 window.__appBootLog = bootLog;
 window.__appBootErrors = bootErrors;
+window.__appBootNotes = bootNotes;
 
 // 主程式每行到一個關鍵位就嗌一聲；出事嗰陣睇返記錄就知去到邊步死
 export function markBootStep(step) { bootLog.push(step); }
@@ -34,6 +38,11 @@ window.__appMark = markBootStep; // 俾非模組代碼（例如日後 inline 處
 
 // 記低一條錯誤（main.js 嘅 showError 會經呢度，報告先齊全）
 export function recordError(message) { bootErrors.push(String(message)); }
+
+// 記低一條提示（唔係錯誤，唔出橫額）：值得留痕嘅操作提示用，
+// 報告「提示記錄」一行會列出，唔好同錯誤混埋（錯誤記錄要保持
+// 「真係出事」嗰個意思，唔好俾提示沖淡）。
+export function noteEvent(message) { bootNotes.push(String(message)); }
 
 // ---------- 紅色橫額（同 main.js 共用 #err 嗰個元素） ----------
 // 真錯誤出聲嗰陣要摘走看門狗「載入中」嗰個琥珀色 class，唔好俾
@@ -86,9 +95,17 @@ function composeReport({ title, state }) {
     '（CSS px）；原生 devicePixelRatio ' + (window.devicePixelRatio || 1) +
     '；app 使用 pixelRatio ' + (state.stats ? state.stats.pixelRatio : '未取得') + '（上限 2）');
   lines.push('WebGL：' + (state.glInfo || '未取得（主程式未完成 WebGL 初始化）'));
+  // 效能口徑（查修輪十跟畫質三級改）：draw calls 行分級政策
+  // （≤25 綠／26–40 黃／>40 紅，輪九拍板冇變）；三角形預算線
+  // 跟畫質級別——精緻／輕巧級沿用舊線 25,000，高質級（物件
+  // ultra＋人物鑄造套）數字照實記錄、唔設線（嗰級嘅數字大係
+  // 本質，唔好當 FAIL 咁寫）。級別標籤由 main 嘅 provider 供應
+  // （state.stats.triBudgetLabel），冇供應嗰陣用返舊寫法兜底。
   lines.push(state.stats
-    ? '效能讀數：draw calls ' + state.stats.drawCalls + '（預算 ≤25）；三角形 ' +
-      state.stats.triangles + '（預算 ≤25,000）'
+    ? '效能讀數：draw calls ' + state.stats.drawCalls +
+      '（分級：≤25 綠／26–40 黃／>40 紅）；三角形 ' +
+      state.stats.triangles + '（' +
+      (state.stats.triBudgetLabel || '預算 ≤25,000') + '）'
     : '效能讀數：未有（主程式未完成初始化）');
   const ctx = state.contextCounts;
   lines.push(!ctx || ctx.lost === 0
@@ -119,6 +136,7 @@ function composeReport({ title, state }) {
   }
   lines.push('開機記錄：' + (bootLog.join(' ＞ ') || '冇'));
   lines.push('錯誤記錄：' + (bootErrors.length ? bootErrors.join('；') : '未有'));
+  lines.push('提示記錄：' + (bootNotes.length ? bootNotes.join('；') : '未有'));
   return lines.join('\n');
 }
 
@@ -190,9 +208,39 @@ function showReportBox(text) {
   if (backdrop) backdrop.style.display = 'block';
   try { ta.focus(); ta.select(); } catch { /* iOS 唔俾程式選取都唔緊要，長撳選到 */ }
 }
+// 報告狀態字（#diagStatus）：寫入之後要有清走嘅路——舊版寫完
+// 冇人清，閂咗報告都仲長掛喺控制台（Draya v0.10.8／v0.11.0
+// 兩次回報「頁腳殘留」，查修輪九嗰陣誤會咗係出圖狀態字嗰邊，
+// 今輪對返真身：係呢句）。清法兩道：(1) 閂報告嗰陣即刻清
+// （closeReportBox）；(2) 寫入 12 秒後自動清（同出圖狀態字
+// 同一個政策），序號防舊計時清走新字。
+let diagStatusSeq = 0;
 function setDiagStatus(msg) {
   const s = document.getElementById('diagStatus');
-  if (s) s.textContent = msg;
+  if (!s) return;
+  s.textContent = msg;
+  const seq = ++diagStatusSeq;
+  if (msg) {
+    setTimeout(() => {
+      if (seq === diagStatusSeq) s.textContent = '';
+    }, 12000);
+  }
+}
+function clearDiagStatus() {
+  diagStatusSeq++; // 作廢排緊隊嗰個自動清，唔好俾佢之後清走新字
+  const s = document.getElementById('diagStatus');
+  if (s) s.textContent = '';
+}
+
+// 閂報告框（唯一正路）：收框＋收共用 modal 背景＋清狀態字。
+// main.js 撳背景閂 modal 嗰條路都要經呢度，唔好各閂各——舊版
+// 兩條路都淨係收框，狀態字就係咁漏低（第 4 項根因）。
+export function closeReportBox() {
+  const box = document.getElementById('reportBox');
+  if (box) box.style.display = 'none';
+  const backdrop = document.getElementById('modalBackdrop');
+  if (backdrop) backdrop.style.display = 'none';
+  clearDiagStatus();
 }
 
 function wireReportButtons() {
@@ -217,11 +265,7 @@ function wireReportButtons() {
     downloadTextFile(document.getElementById('reportText').value);
     setDiagStatus('已嘗試下載 .txt；如果冇檔案，上面全文長撳全選複製貼返去 chat');
   });
-  on('reportCloseBtn', () => {
-    document.getElementById('reportBox').style.display = 'none';
-    const backdrop = document.getElementById('modalBackdrop');
-    if (backdrop) backdrop.style.display = 'none';
-  });
+  on('reportCloseBtn', () => { closeReportBox(); });
 }
 
 // ---------- 2) 看門狗（兩段式：10 秒提示，15 秒先當失敗） ----------

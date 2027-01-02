@@ -18,6 +18,7 @@
 // scene-service 驗證＋原子套用 → 記 undo → 自動儲存（存之前再
 // 驗證一次）」。編輯層同面板都唔准繞過呢條路直接改資料，唔係
 // 驗證同 undo 就會漏。
+import * as THREE from '../vendor/three.module.js';
 import { createRenderLayer, BUDGET } from './render-layer.js';
 import { createCameraLayer, fovFromFocal, aspectOf } from './camera-layer.js';
 import { createSceneService } from './scene-service.js';
@@ -30,9 +31,10 @@ import { createHistory } from './history.js';
 import { createSceneStorage } from './storage.js';
 import { createSceneLibrary } from './scene-library.js';
 import { createLibraryPanel } from './library-panel.js';
-import { ASSET_LABEL, ASSET_SIZE, CHARACTER_LABEL } from './asset-catalog.js';
-import { aimAnglesOf, targetPointForAim, resolveTarget, posOf } from './scene-builder.js';
-import { markBootStep, recordError, registerReportProvider, buildDiagnosticReport, downloadBlobFile, markAppReady } from './diagnostics.js';
+import { ASSET_LABEL, ASSET_SIZE, CHARACTER_LABEL, ASSET_TIERS, ASSET_TIER_ORDER } from './asset-catalog.js';
+import { aimAnglesOf, targetPointForAim, resolveTarget, posOf, setAssetTier, getAssetTier, assetTierFallbacks } from './scene-builder.js';
+import { hasCustomBounds, boundsOf, entityDragRange, cameraRange, cameraSpawnArea } from './scene-bounds.js';
+import { markBootStep, recordError, noteEvent, registerReportProvider, buildDiagnosticReport, downloadBlobFile, markAppReady, closeReportBox } from './diagnostics.js';
 
 markBootStep('主模組開始執行');
 
@@ -129,9 +131,10 @@ if (modalBackdropEl) {
   modalBackdropEl.addEventListener('click', () => {
     const img = document.getElementById('imageBox');
     if (img) img.style.display = 'none';
-    const rep = document.getElementById('reportBox');
-    if (rep) rep.style.display = 'none';
-    modalBackdropEl.style.display = 'none';
+    // 報告框經診斷層嘅 closeReportBox 閂：嗰度會順手清埋報告
+    // 狀態字——自己喺度齋收框會漏低狀態字（Draya 頁腳殘留，
+    // 查修輪十第 4 項）。
+    closeReportBox();
   });
 }
 
@@ -161,7 +164,15 @@ const cameraLayer = createCameraLayer({
   safeFrameEl: document.getElementById('safeFrame'),
   gridLinesEl: document.getElementById('gridLines'),
   onDirty: () => renderLayer.markDirty(),
-  onViewApplied: () => { if (frustumLayer) frustumLayer.syncVisibility(); },
+  onViewApplied: () => {
+    if (frustumLayer) frustumLayer.syncVisibility();
+    // 視角一轉（用戶撳掣／程式路徑／預覽還原都經呢度）就刷新
+    // 對位 UI：視角掣高亮＋「編輯此鏡頭」掣顯隱要跟返現行視角，
+    // 唔好留喺上一個視角嗰陣嘅狀態（查修輪十第 2 項補漏：
+    // 淨係喺 syncUi 刷新嘅話，程式 setView 之後個掣會 stale）。
+    refreshViewButtonStates();
+    syncEditViewedCamBtn();
+  },
 });
 
 // ---------- 場景服務（onSceneChanged 係所有層嘅同步點） ----------
@@ -172,6 +183,7 @@ const sceneService = createSceneService({
     cameraLayer.setScene(data, camMarkers);
     if (frustumLayer) frustumLayer.setScene(data); // 視錐跟新場景重砌（焦距／畫幅／企位都喺資料度）
     makeViewButtons(data);
+    makeEnvButtons(data);
     editor.refreshScene({ group: sceneService.getGroup(), data });
     syncUi();
     doLayout();
@@ -258,6 +270,10 @@ const cameraPanel = createCameraPanel({
   onHeightCommit: (y) => { void commitSelectedCameraHeight(y); },
   onPositionCommit: (x, z) => { void commitSelectedCameraPosition(x, z); },
   onAimCommit: (yawDeg, pitchDeg) => { void commitSelectedCameraAim(yawDeg, pitchDeg); },
+  onAimTarget: (characterId) => { void commitSelectedCameraAimTarget(characterId); },
+  onAimManual: () => { void commitSelectedCameraAimManual(); },
+  onAimPoint: (point) => { void commitSelectedCameraAimPoint(point); },
+  onAimFree: () => { void commitSelectedCameraAimFree(); },
   onFocalCommit: (mm) => { void commitSelectedCameraFocal(mm); },
   onAspect: (ratio) => { void commitSelectedCameraAspect(ratio); },
   onDuplicate: () => { void duplicateSelectedCamera(); },
@@ -289,6 +305,25 @@ const libraryPanel = createLibraryPanel({
 // 只讀現況渲染；掣由輸出層自己接（跟診斷層嗰套）。版面重計要經
 // doLayout（預覽入／出嗰陣控制列顯隱會變，畫布大細要跟住變）。
 let outputStatusSeq = 0; // 出圖狀態字自動清計時序號（見 onStatus）
+// 自由視角出圖嘅持久提示（查修輪十第 8 項）：齋靠 4 秒 toast 唔
+// 留痕，測試者會當個掣冇反應（Inori v0.11.0）。呢句提示寫入
+// #outputStatus 之後唔自動清——去到用家真係切咗去鏡頭視角
+// （doLayout 嗰陣清，見下面）或者出到一張圖（onStatus 覆寫）
+// 先走。sticky 旗同自動清序號分開管，唔好俾 12 秒計時清走佢。
+let outputNoticeSticky = false;
+function setOutputNoticeSticky(text) {
+  outputNoticeSticky = true;
+  outputStatusSeq++; // 作廢排緊隊嘅自動清，唔好俾佢清走呢句
+  const el = document.getElementById('outputStatus');
+  if (el) el.textContent = text;
+}
+function clearOutputNoticeSticky() {
+  if (!outputNoticeSticky) return;
+  outputNoticeSticky = false;
+  outputStatusSeq++;
+  const el = document.getElementById('outputStatus');
+  if (el) el.textContent = '';
+}
 const outputLayer = createOutputLayer({
   renderLayer,
   cameraLayer,
@@ -296,7 +331,15 @@ const outputLayer = createOutputLayer({
   getSceneData: () => sceneService.getData(),
   onError: (msg) => showError(msg),
   onNotice: (msg) => showToast(msg), // 操作提示（唔係錯誤）：短暫 toast，唔好掛紅橫額
+  onFreeViewOutput: (actionLabel) => {
+    showToast('出' + actionLabel + '之前，請先切去一個鏡頭視角' +
+      '（而家係自由視角，唔知你想出邊部機）');
+    setOutputNoticeSticky('⚠ 而家係自由視角——出圖之前要先揀一部鏡頭：' +
+      '撳控制台上面嗰部機嘅名（視角列），入咗佢個視角再撳出圖。');
+    noteEvent('出圖提示：自由視角撳咗「出' + actionLabel + '」，已出持久提示引去揀鏡頭');
+  },
   onStatus: (msg) => {
+    outputNoticeSticky = false; // 出到圖＝提示已完成使命，狀態字行返正常自動清
     const el = document.getElementById('outputStatus');
     if (el) el.textContent = msg;
     // 狀態字唔好長掛（查修輪九，Draya「頁腳長掛」批次）：出圖
@@ -322,13 +365,33 @@ function syncUi() {
     canDelete: !!data && (data.cameras || []).length > 1, // 至少留一部（deleteSelectedCamera 會再擋）
   });
   syncEditViewedCamBtn(); // 揀選變咗，「編輯此鏡頭」掣嘅顯隱要跟
+  refreshViewButtonStates(); // 視角掣高亮跟返現行視角（程式化切視角之後都要對返）
 }
 
 // ---------- 編輯唯一通路 ----------
 // 入參係「改好嘅新場景 clone」。驗證唔過：出錯誤＋rebuild 還原畫面
 // （編輯層嘅即時預覽可能已經郁咗節點），現有資料同 undo 棧冇郁。
 // 過到：記低改之前嗰份入 undo 棧、視乎需要轉揀選、排自動儲存。
-async function commitEdit(newData, { selectAfter, coalesceKey } = {}) {
+// ---------- 編輯提交序列化（查修輪十） ----------
+// commitEdit 係 async（applyData 要等驗證＋砌場景）；兩個提交
+// 背靠背嚟嗰陣（實測：改完手動點 XYZ 即刻撳瞄準人物掣），
+// 完成次序可以掉轉——先落實嗰個俾後落實嗰個用舊快照覆蓋
+// （lost update：撳完人物掣，targetPoint 返嚟、targetId 唔見
+// 咗）。修法：所有經 commitEdit 嘅提交排隊逐個行；mutateCamera
+// 嘅 clone＋改寫入埋隊入面做（唔好喺排隊之前 clone，唔係排
+// 到嗰陣資料已經舊咗一截）。undo／redo 嗰兩條直行 applyData
+// 嘅路冇入隊——嗰啲係用家逐下撳嘅慢動作，同面板連發唔同級，
+// 暫時唔郁，邊界記喺 NOTES 輪十節。
+let editChain = Promise.resolve();
+function enqueueEdit(step) {
+  const run = editChain.then(step);
+  editChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+async function commitEdit(newData, opts = {}) {
+  return enqueueEdit(() => commitEditNow(newData, opts));
+}
+async function commitEditNow(newData, { selectAfter, coalesceKey } = {}) {
   const before = structuredClone(sceneService.getData());
   // 內容修改時間跟編輯走：唔刷新嘅話，匯出 JSON 入面嘅 updatedAt
   // 永遠停喺場景建立嗰刻，測試者對唔到「最後改動係幾時」（Draya
@@ -367,13 +430,18 @@ async function commitMove(id, x, z) {
 // 預覽、安全框全部跟資料喺套用嗰刻重計——共用鏡頭層嗰條 FOV
 // 公式，唔會各計各（onSceneChanged 一次過同步晒各層）。
 async function mutateCamera(id, fn, coalesceKey) {
-  const data = sceneService.getData();
-  if (!data || !id) return false;
-  const newData = structuredClone(data);
-  const cam = (newData.cameras || []).find((c) => c.id === id);
-  if (!cam) return false;
-  fn(cam, newData);
-  return commitEdit(newData, { coalesceKey });
+  // clone＋改寫＋套用成個入隊（見 commitEdit 序列化註）：面板
+  // 連發（滑桿／輸入／掣）係 lost update 嘅來源，唔好喺隊外
+  // clone 定先。
+  return enqueueEdit(() => {
+    const data = sceneService.getData();
+    if (!data || !id) return false;
+    const newData = structuredClone(data);
+    const cam = (newData.cameras || []).find((c) => c.id === id);
+    if (!cam) return false;
+    fn(cam, newData);
+    return commitEditNow(newData, { coalesceKey });
+  });
 }
 
 // 改機位之後嘅瞄準提示（查修輪九，Draya 回報「改位置靜靜
@@ -431,7 +499,9 @@ async function commitCameraMove(id, x, z) {
 // 已經出 (0.26, 1.6, -2.99)——喺後牆後面；第五部出 (-2.95, ·, -0.52)
 // ——喺左牆後面；切入嗰部機視角成幅黑牆（阿瑤＋Draya 兩邊獨立
 // 撞到）。新機一定要生喺房殼之內，唔好生喺任何牆後面。
-const CAM_SPAWN_AREA = { minX: -2.2, maxX: 2.7, minZ: -1.7, maxZ: 2.7 };
+// v0.2 起出生範圍唔再寫死常數：addCamera 嗰陣按場景經
+// scene-bounds.cameraSpawnArea(data) 計——冇 bounds 就計返
+// { minX: -2.2, maxX: 2.7, minZ: -1.7, maxZ: 2.7 } 逐位照舊。
 // 出生候補（查修輪七改）：以基準鏡頭為心，環形半徑逐圈加大
 // （0.85／1.7／2.55 米），每圈 8 個方向。輪六嗰套固定 4 個偏移
 // 循環有疊位缺陷——阿瑤實測連加到鏡頭 6 同鏡頭 1 完全重位、
@@ -457,7 +527,9 @@ async function addCamera() {
   const clampSpawn = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const base = data.cameras.find((c) => c.id === editor.getSelectedCameraId()) ||
     data.cameras.find((c) => c.id === data.activeCameraId) || data.cameras[0] || null;
-  let spawnX = 2.2, spawnZ = 2.2; // 一部鏡頭都冇嗰陣嘅房內預設位
+  const spawnArea = cameraSpawnArea(data); // 出生範圍跟場景 bounds（冇 bounds = 舊房殼範圍，逐位照舊）
+  let spawnX = Math.max(spawnArea.minX, Math.min(spawnArea.maxX, 2.2)),
+      spawnZ = Math.max(spawnArea.minZ, Math.min(spawnArea.maxZ, 2.2)); // 一部鏡頭都冇嗰陣嘅場內預設位（夾入出生範圍）
   if (base) {
     // 候補搜尋（查修輪七）：逐圈逐方向試，夾入出生範圍之後，
     // 同任何現有鏡頭平面距離 <0.3 米嘅位跳過（疊位缺陷，見
@@ -468,8 +540,8 @@ async function addCamera() {
     for (const r of CAM_SPAWN_RINGS) {
       for (let k = 0; k < 8 && !chosen; k++) {
         const a = k * Math.PI / 4;
-        const cx = clampSpawn(base.position.x + Math.cos(a) * r, CAM_SPAWN_AREA.minX, CAM_SPAWN_AREA.maxX);
-        const cz = clampSpawn(base.position.z + Math.sin(a) * r, CAM_SPAWN_AREA.minZ, CAM_SPAWN_AREA.maxZ);
+        const cx = clampSpawn(base.position.x + Math.cos(a) * r, spawnArea.minX, spawnArea.maxX);
+        const cz = clampSpawn(base.position.z + Math.sin(a) * r, spawnArea.minZ, spawnArea.maxZ);
         const clear = Math.min(...data.cameras.map((c) =>
           Math.hypot(c.position.x - cx, c.position.z - cz)));
         if (clear > fallbackClear) { fallbackClear = clear; fallback = { x: cx, z: cz }; }
@@ -497,7 +569,16 @@ async function addCamera() {
   };
   const newData = structuredClone(data);
   newData.cameras.push(newCam);
-  if (await commitEdit(newData)) editor.selectCameraById(id);
+  if (await commitEdit(newData)) {
+    editor.selectCameraById(id);
+    // 喺鏡頭視角嗰陣加機：新機俾人揀中嚟編輯，預覽要跟住去
+    // 新機——唔跟嘅話面板編緊新機、畫面仲係舊機嗰個視角，又
+    // 係阿瑤回報嗰種「三處唔同機」（查修輪十第 2 項）。
+    if (cameraLayer.getActiveView() !== 'free') {
+      cameraLayer.setView(id);
+      refreshViewButtonStates();
+    }
+  }
 }
 
 // 複製揀中鏡頭：忠實複製（焦距／畫幅／對準照跟），偏移 (0.4, 0.4)
@@ -512,18 +593,26 @@ async function duplicateSelectedCamera() {
     data.characters.some((c) => c.id === x) || data.cameras.some((c) => c.id === x);
   let newId = id + '_copy';
   for (let k = 2; taken(newId); k += 1) newId = id + '_copy' + k;
-  const clampCam = (v) => Math.max(-5.5, Math.min(5.5, v)); // 同編輯層拖鏡頭範圍一致
+  const camRange = cameraRange(data); // 同編輯層拖鏡頭範圍一致（跟場景 bounds；冇 bounds = ±5.5 照舊）
+  const clampCam = (v, axis) => Math.max(axis === 'x' ? camRange.minX : camRange.minZ, Math.min(axis === 'x' ? camRange.maxX : camRange.maxZ, v));
   const copy = structuredClone(src);
   copy.id = newId;
   copy.name = (src.name || src.id) + '（複本）';
   copy.position = {
-    x: round2(clampCam(src.position.x + 0.4)),
+    x: round2(clampCam(src.position.x + 0.4, 'x')),
     y: src.position.y || 0,
-    z: round2(clampCam(src.position.z + 0.4)),
+    z: round2(clampCam(src.position.z + 0.4, 'z')),
   };
   const newData = structuredClone(data);
   newData.cameras.push(copy);
-  if (await commitEdit(newData)) editor.selectCameraById(newId);
+  if (await commitEdit(newData)) {
+    editor.selectCameraById(newId);
+    // 同 addCamera：鏡頭視角嗰陣複製，預覽跟去新嗰部（查修輪十）
+    if (cameraLayer.getActiveView() !== 'free') {
+      cameraLayer.setView(newId);
+      refreshViewButtonStates();
+    }
+  }
 }
 
 // 刪除揀中鏡頭：至少留一部（得返一部嗰陣出聲唔刪，面板嗰邊亦已
@@ -609,6 +698,51 @@ async function commitSelectedCameraAim(yawDeg, pitchDeg) {
   }, 'cam-aim:' + id); // 方向鍵逐度撳嗰串合併做一個 undo 步（阿瑤回報逐 1° 計）
 }
 
+// 瞄準選擇（查修輪十）：三種模式互斥，全部經 mutateCamera 唯一
+// 通路。三種都清埋另外兩種瞄準欄——resolveTarget 嘅優先序係
+// 「手動點行先」，留住舊欄位會令模式表面轉咗、實際冇轉（同
+// commitSelectedCameraAim 烘焙嗰陣清 targetId 同一個道理）。
+// 跟人（targetId）：部機跟住嗰個人郁，坐姿嗰陣自動瞄頭
+// （scene-builder resolveTarget 嘅坐姿規則，查修輪九）。
+async function commitSelectedCameraAimTarget(characterId) {
+  const id = editor.getSelectedCameraId();
+  await mutateCamera(id, (cam) => {
+    cam.targetId = characterId;
+    delete cam.targetPoint;
+    delete cam.direction;
+  });
+}
+// 手動點：將「而家實際瞄緊嗰點」烘焙成 targetPoint（同瞄準
+// 滑桿嗰套烘焙一致）——撳嗰下畫面唔跳，之後部機固定望嗰點，
+// 想再改就打 XYZ 或者拉滑桿。
+async function commitSelectedCameraAimManual() {
+  const id = editor.getSelectedCameraId();
+  await mutateCamera(id, (cam, data) => {
+    const t = resolveTarget(data, cam);
+    cam.targetPoint = { x: round2(t.x), y: round2(t.y), z: round2(t.z) };
+    delete cam.targetId;
+    delete cam.direction;
+  });
+}
+// 手動點 XYZ 直接改：用家打嘅點就係 targetPoint。
+async function commitSelectedCameraAimPoint(point) {
+  const id = editor.getSelectedCameraId();
+  await mutateCamera(id, (cam) => {
+    cam.targetPoint = { x: round2(point.x), y: round2(point.y), z: round2(point.z) };
+    delete cam.targetId;
+    delete cam.direction;
+  });
+}
+// 自由方向：清 targetId／targetPoint，部機跟返 direction
+// （冇 direction 嗰陣 resolveTarget 有預設方向兜底）。
+async function commitSelectedCameraAimFree() {
+  const id = editor.getSelectedCameraId();
+  await mutateCamera(id, (cam) => {
+    delete cam.targetId;
+    delete cam.targetPoint;
+  });
+}
+
 // 焦距寫入：schema 收 8–300，面板滑桿俾 14–135＋快掣 24/35/50/85
 async function commitSelectedCameraFocal(mm) {
   const id = editor.getSelectedCameraId();
@@ -653,14 +787,15 @@ async function duplicateSelected() {
     data.characters.some((c) => c.id === x);
   let newId = id + '_copy';
   for (let n = 2; taken(newId); n += 1) newId = id + '_copy' + n;
-  const clampFloor = (v) => Math.max(-2.9, Math.min(2.9, v)); // 同編輯層拖移範圍一致
+  const floorRange = entityDragRange(data); // 同編輯層拖移範圍一致（跟場景 bounds；冇 bounds = ±2.9 照舊）
+  const clampFloor = (v, axis) => Math.max(axis === 'x' ? floorRange.minX : floorRange.minZ, Math.min(axis === 'x' ? floorRange.maxX : floorRange.maxZ, v));
   const copy = structuredClone(src);
   copy.id = newId;
   copy.name = (src.name || src.assetId || src.base) + '（複本）';
   copy.position = {
-    x: round2(clampFloor(src.position.x + 0.3)),
+    x: round2(clampFloor(src.position.x + 0.3, 'x')),
     y: src.position.y || 0,
-    z: round2(clampFloor(src.position.z + 0.3)),
+    z: round2(clampFloor(src.position.z + 0.3, 'z')),
   };
   const newData = structuredClone(data);
   if (srcObj) newData.objects.push(copy);
@@ -806,9 +941,56 @@ const CHAR_SPAWN_SPOTS = [];
 for (const sx of [-1.9, -1.0, -0.1, 0.8, 1.7, 2.5]) {
   for (const sz of [-1.4, -0.5, 0.4, 1.3, 2.2]) CHAR_SPAWN_SPOTS.push({ x: sx, z: sz });
 }
+// 出生格網跟場景走（v0.2 使能輪）：冇自帶 bounds 就用上面
+// 房內寫死格網（逐位照舊）；有 bounds 就按 bounds 內縮 0.6 米
+// 生一個約 1.1 米間距嘅格網，出生位唔會出界。
+function characterSpawnSpots(data) {
+  if (!hasCustomBounds(data)) return CHAR_SPAWN_SPOTS;
+  const b = boundsOf(data);
+  const minX = b.minX + 0.6, maxX = b.maxX - 0.6, minZ = b.minZ + 0.6, maxZ = b.maxZ - 0.6;
+  const spots = [];
+  if (maxX > minX && maxZ > minZ) {
+    for (let x = minX; x <= maxX + 1e-9; x += 1.1) {
+      for (let z = minZ; z <= maxZ + 1e-9; z += 1.1) {
+        spots.push({ x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100 });
+      }
+    }
+  }
+  return spots.length ? spots : [{ x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 }];
+}
 const CHAR_MIN_GAP = 0.55;      // 人物之間硬性最小中心距（米）
 const CAM_NEAR_FRUSTUM_LEN = 2.5; // 視錐近段障礙計到出鏡頭幾遠（米）
-function findCharacterSpawn(data) {
+// 出生位要喺「而家睇得到」嘅範圍（查修輪十，阿瑤 v0.11.0 回報
+// 新人物生喺前景底部、俾控制台遮住）：候補位投影去而家自由
+// 視角嘅畫布，入到畫面（左右／頂留少少邊）＋唔落入開住嘅 sheet
+// 面板（加入人物面板本身就蓋住畫布下段）遮住嗰部分，先算
+// 「睇得到」。控制台唔使另計——版面本身已經將畫布讓咗出嚟
+// （doLayout），畫布矩形唔包控制台。呢個只係偏好：硬規則
+// （淨空／視錐障礙／人物下限距）行先，睇得到嗰啲位冇一個合
+// 格嗰陣，跌返全格網嗰套舊結果，唔好為咗「睇得到」而企入
+// 傢俬或者貼住人。
+function spawnSpotVisible(spot) {
+  const cam = cameraLayer.editorCam;
+  const rect = renderLayer.canvas.getBoundingClientRect();
+  if (!cam || !rect.width || !rect.height) return false;
+  cam.updateMatrixWorld();
+  const v = new THREE.Vector3(spot.x, 0.9, spot.z).project(cam); // 用人物中段高度判，唔齋睇腳點
+  if (v.z > 1 || v.z < -1) return false; // 鏡頭後面或者遠平面之外
+  if (Math.abs(v.x) > 0.92 || v.y > 0.92) return false; // 左右／頂出框（留邊）
+  // 底部留帶（NDC −0.80 以下唔用）：嗰度係畫布最貼近控制台
+  // 嗰截，人物生喺度視覺上就係「俾控制台遮住」（阿瑤原回報）。
+  // 唔好齋靠下面嘅面板矩形判——加入人物面板嘅掣係先閂面板
+  // 先嗌加人（edit-panel 既定流程），計出生位嗰陣面板已經
+  // 閂咗，矩形判唔到；底部留帶先係實際守得住嗰條線。面板
+  // 矩形檢查保留，俾其他「面板開住嗰陣加人」嘅路徑兜底。
+  if (v.y < -0.80) return false;
+  const screenY = rect.top + (1 - (v.y + 1) / 2) * rect.height;
+  for (const p of document.querySelectorAll('.sheetPanel')) {
+    if (p.style.display === 'flex' && screenY > p.getBoundingClientRect().top - 6) return false;
+  }
+  return true;
+}
+function findCharacterSpawn(data, viewFilter = null) {
   const blockers = [];
   for (const o of data.objects || []) {
     if (o.assetId === 'rug') continue; // 地毯企得人，唔計阻擋
@@ -849,19 +1031,36 @@ function findCharacterSpawn(data) {
     }
     return Math.min(nearest, 2.0);
   };
-  let best = null, bestScore = -Infinity;
-  let fallback = CHAR_SPAWN_SPOTS[0], fallbackClear = -Infinity;
-  for (const spot of CHAR_SPAWN_SPOTS) {
+  const spots = characterSpawnSpots(data);
+  const clearOf = (spot) => {
     let clear = Infinity;
     for (const b of blockers) {
       clear = Math.min(clear, Math.hypot(spot.x - b.x, spot.z - b.z) - b.r);
     }
-    if (clear > fallbackClear) { fallbackClear = clear; fallback = spot; }
-    if (tooCloseToPerson(spot)) continue; // 硬性下限：近過 0.55 米直出局
-    const score = clear + 0.6 * dispersionOf(spot);
-    if (score > bestScore) { bestScore = score; best = spot; }
+    return clear;
+  };
+  // 一輪計分：回傳嗰批位入面過到硬下限嘅最佳位（冇就 null）
+  const bestOf = (list) => {
+    let best = null, bestScore = -Infinity;
+    for (const spot of list) {
+      if (tooCloseToPerson(spot)) continue; // 硬性下限：近過 0.55 米直出局
+      const score = clearOf(spot) + 0.6 * dispersionOf(spot);
+      if (score > bestScore) { bestScore = score; best = spot; }
+    }
+    return best;
+  };
+  // 先試「而家睇得到」嗰批（查修輪十）：有合格位就用嗰邊，
+  // 冇先跌返全格網——硬規則唔為可見性讓路（見 spawnSpotVisible 註）。
+  if (viewFilter) {
+    const visibleBest = bestOf(spots.filter(viewFilter));
+    if (visibleBest) return visibleBest;
   }
-  return best || fallback;
+  let fallback = spots[0], fallbackClear = -Infinity;
+  for (const spot of spots) {
+    const clear = clearOf(spot);
+    if (clear > fallbackClear) { fallbackClear = clear; fallback = spot; }
+  }
+  return bestOf(spots) || fallback;
 }
 
 async function addCharacter(base) {
@@ -877,7 +1076,7 @@ async function addCharacter(base) {
     id = 'char_' + base + '_' + n;
   }
   const name = sameBase.length ? label + (sameBase.length + 1) : label;
-  const spawn = findCharacterSpawn(data);
+  const spawn = findCharacterSpawn(data, spawnSpotVisible);
   const newChar = {
     id, base, name,
     position: { x: spawn.x, y: 0, z: spawn.z },
@@ -1317,7 +1516,7 @@ function currentSceneSummary() {
 }
 registerReportProvider(() => buildDiagnosticReport({
   glInfo: renderLayer.glInfo,
-  stats: renderLayer.stats(),
+  stats: { ...renderLayer.stats(), triBudgetLabel: triangleBudgetLabel() },
   contextCounts: renderLayer.contextCounts(),
   contextLost: renderLayer.isContextLost(),
   viewLabel: currentViewLabel(),
@@ -1325,7 +1524,115 @@ registerReportProvider(() => buildDiagnosticReport({
   storage: { ...storageStatus }, // 儲存狀態快照（最近結果／真錯誤／配額估計）
 }));
 
+// ---------- 畫質三級（查修輪十；鑄造採用 2027-01-02） ----------
+// 級別係顯示設定，唔入場景資料：高質（物件 assets/ ultra、
+// 人物 assets-cast/ 鑄造套）／精緻（assets-refined/）／輕巧
+// （assets-light/）。預設精緻——預設唔推最重嗰套俾弱機。
+// 模式：手動三級（撳邊級行邊級）＋自動（跟幀率降級：開自動
+// 嗰陣由現行級別出發，幀率持續偏低就逐級降，唔識升返——升降
+// 搖擺先至煩；想升返用手撳）。切換即時生效：setAssetTier 之後
+// 用同一份場景資料重新預載＋重砌（applyData 唔入 undo、唔觸發
+// 自動儲存），場景資料逐位不變。
+// 三角形預算跟級別（asset-catalog ASSET_TIERS）：精緻／輕巧
+// 沿用舊線 25,000；高質唔設線，數字照實入 HUD／報告。
+let qualityMode = 'refined'; // 'auto' | 'high' | 'refined' | 'light'（開機預設：手動精緻）
+let qualityTier = 'refined'; // 而家實際行緊嗰級（自動模式嗰陣會俾降級改）
+let lastAutoStepAt = 0;      // 上次自動降級時刻（冷卻，唔好連環跳）
+const qualityBtnsEl = document.getElementById('qualityBtns');
+function triangleBudgetLabel() {
+  const t = ASSET_TIERS[qualityTier];
+  return t.triBudget == null
+    ? '畫質：' + t.label + '級——唔設預算線，數字照實記錄'
+    : '畫質：' + t.label + '級，預算 ≤' + t.triBudget.toLocaleString('en-US');
+}
+function refreshQualityButtons() {
+  if (!qualityBtnsEl) return;
+  qualityBtnsEl.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.quality === qualityMode);
+  });
+  const now = qualityBtnsEl.querySelector('.qualityNow');
+  if (now) {
+    now.textContent = '（而家：' + ASSET_TIERS[qualityTier].label +
+      (qualityMode === 'auto' ? '，自動' : '') + '）';
+  }
+}
+function makeQualityButtons() {
+  if (!qualityBtnsEl) return;
+  qualityBtnsEl.innerHTML = '';
+  const label = document.createElement('span');
+  label.className = 'sliderLabel';
+  label.textContent = '畫質';
+  qualityBtnsEl.appendChild(label);
+  [['auto', '自動'], ['high', '高質'], ['refined', '精緻'], ['light', '輕巧']].forEach(([mode, text]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.quality = mode;
+    b.textContent = text;
+    b.addEventListener('click', () => { void setQualityMode(mode); });
+    qualityBtnsEl.appendChild(b);
+  });
+  const now = document.createElement('span');
+  now.className = 'qualityNow';
+  now.style.fontSize = '12px';
+  now.style.color = '#b9bec7';
+  qualityBtnsEl.appendChild(now);
+  refreshQualityButtons();
+}
+async function applyQualityTier(tier, { auto = false, fps = null } = {}) {
+  if (tier === qualityTier) { refreshQualityButtons(); return; }
+  qualityTier = tier;
+  setAssetTier(tier);
+  refreshQualityButtons();
+  const data = sceneService.getData();
+  if (data) await sceneService.applyData(data); // 重新預載（嗰級範本）＋重砌；資料冇變
+  if (auto) {
+    showToast('幀率偏低（約 ' + Math.round(fps) + ' FPS），畫質自動降到「' +
+      ASSET_TIERS[tier].label + '」——想固定邊級就撳畫質掣揀手動。');
+    noteEvent('畫質自動降級 → ' + ASSET_TIERS[tier].label + '（幀率約 ' + Math.round(fps) + ' FPS）');
+  }
+  renderLayer.markDirty();
+}
+async function setQualityMode(mode) {
+  qualityMode = mode;
+  if (mode !== 'auto') {
+    await applyQualityTier(mode);
+  } else {
+    // 入自動：由現行級別開始守，唔即刻跳級（等幀率數據講嘢）
+    lastAutoStepAt = Date.now();
+    refreshQualityButtons();
+  }
+}
+// 自動降級守望：每 2 秒睇一次；幀率估算冇數（畫面靜止）就唔判；
+// 低過 30 先降一級，兩次降級之間至少隔 5 秒（俾新一級載完＋行順先再判）。
+setInterval(() => {
+  if (qualityMode !== 'auto') return;
+  if (Date.now() - lastAutoStepAt < 5000) return;
+  const fps = renderLayer.fpsEstimate();
+  if (fps == null || fps >= 30) return;
+  const idx = ASSET_TIER_ORDER.indexOf(qualityTier);
+  if (idx < 0 || idx >= ASSET_TIER_ORDER.length - 1) return; // 已到最輕，冇得再降
+  lastAutoStepAt = Date.now();
+  void applyQualityTier(ASSET_TIER_ORDER[idx + 1], { auto: true, fps });
+}, 2000);
+makeQualityButtons();
+// 測試／除錯鈎（同 __cameraActions 同一套先例）
+window.__quality = {
+  getMode: () => qualityMode,
+  getTier: () => qualityTier,
+  setMode: (mode) => setQualityMode(mode),
+  applyTier: (tier) => applyQualityTier(tier),
+  fallbacks: () => [...assetTierFallbacks],
+};
+
 // ---------- 視角掣 ----------
+// 視角掣高亮跟返現行視角（程式化 setView——出圖還原／預覽出入——
+// 都要跟，唔好齋靠 click 嗰陣先對：舊版 click 之外冇人更新啲掣，
+// 出完圖還原視角之後啲掣可以指住第二部機）。
+function refreshViewButtonStates() {
+  const view = cameraLayer.getActiveView();
+  [...viewBtnsEl.querySelectorAll('button')].forEach((x) =>
+    x.classList.toggle('active', x.dataset.view === view));
+}
 function makeViewButtons(data) {
   viewBtnsEl.innerHTML = '';
   const mk = (view, label) => {
@@ -1336,11 +1643,18 @@ function makeViewButtons(data) {
     if (cameraLayer.getActiveView() === view) b.classList.add('active');
     b.addEventListener('click', () => {
       cameraLayer.setView(view);
-      // 唔好喺度順手揀埋鏡頭：切視角唔應該郁揀選——出入預覽嗰陣
-      // 「揀選冇亂」係第四塊立落嘅不變量（output 測試有驗）。要改
-      // 邊部機嘅參數，返自由視角撳佢個標記揀佢就得。
-      [...viewBtnsEl.querySelectorAll('button')].forEach((x) =>
-        x.classList.toggle('active', x.dataset.view === view));
+      // 查修輪十改（阿瑤 v0.11.0 回報「編輯／預覽對唔上」，阿大
+      // 要求三處同一部）：用家主動撳視角掣去睇一部機，就係「我
+      // 而家搞緊呢部」嘅明確動作——揀選跟住過去，面板（跟揀選）／
+      // 視錐高亮（跟揀選）／預覽（跟視角）三處先至同一部。舊規矩
+      // 「切視角唔郁揀選」保護嘅係程式化切視角（出圖擷取會逐部
+      // setView、出入預覽會還原視角）——嗰啲路唔經呢個 click
+      // handler，照舊唔郁揀選，不變量冇破（output 測試繼續驗）。
+      // 撳「自由視角」就唔郁揀選：自由視角冇「預覽緊邊部」呢回事，
+      // 面板留返編輯緊嗰部係啱嘅。
+      if (view !== 'free') editor.selectCameraById(view);
+      refreshViewButtonStates();
+      syncEditViewedCamBtn();
       doLayout();
     });
     viewBtnsEl.appendChild(b);
@@ -1349,22 +1663,64 @@ function makeViewButtons(data) {
   data.cameras.forEach((cam) => mk(cam.id, cam.name || cam.id));
 }
 
-// 「編輯此鏡頭」掣：喺鏡頭視角嗰陣、而且揀選咗「另一部」機嗰陣
-// 先出。背景（阿瑤 v0.10.6 回報）：入咗鏡頭視角想改嗰部機嘅
-// Z／焦距／瞄準，但鏡頭面板跟「揀選」行——揀咗第二部就出第二
-// 部嘅參數，要返自由視角撳標記先揀得返。切視角唔郁揀選係第四
-// 塊立落嘅不變量（預覽出入驗過），唔可以喺視角掣度順手揀埋；
-// 改俾一個明確掣：用家主動撳，先至揀返而家睇緊嗰部嚟編輯——
-// 揀選變動嚟自明確動作，不變量唔破。冇任何揀選嗰陣唔出呢個
-// 掣：嗰陣根本冇面板開住、冇「錯機」混淆，照舊撳標記／清單
-// 揀就得，亦唔好白白食多一行控制列（面板高度會俾佢壓縮，
-// v0102 套件實測）。
+// ---------- 環境掣（時間段：日／黃昏／夜／暖夜） ----------
+// 環境係場景資料（environment.timeOfDay），撳掣經 commitEdit
+// 唯一通路寫入（入 undo／自動儲存，同其他場景改動一致）；天氣
+// 同燈光強弱嗰兩個欄位唔喺呢度郁（保留場景原值）。暖夜
+// （night_warm）係查修輪十加嘅變體：冷藍月光嗰個 night 俾
+// 室內舊場景照用，暖夜俾室外夜景（街燈橙黃）——schema 枚舉
+// 同步加咗值（v0.2 追補），舊場景唔受影響。
+const ENV_PRESETS = [
+  ['day', '日間'], ['dusk', '黃昏'], ['night', '夜晚'], ['night_warm', '暖夜'],
+];
+const envBtnsEl = document.getElementById('envBtns');
+function makeEnvButtons(data) {
+  if (!envBtnsEl) return;
+  envBtnsEl.innerHTML = '';
+  const label = document.createElement('span');
+  label.className = 'sliderLabel';
+  label.textContent = '環境';
+  envBtnsEl.appendChild(label);
+  const current = (data.environment && data.environment.timeOfDay) || 'day';
+  ENV_PRESETS.forEach(([value, text]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.env = value;
+    b.textContent = text;
+    if (value === current) b.classList.add('active');
+    b.addEventListener('click', () => { void commitEnvironment(value); });
+    envBtnsEl.appendChild(b);
+  });
+}
+async function commitEnvironment(timeOfDay) {
+  const data = sceneService.getData();
+  if (!data) return;
+  if (((data.environment || {}).timeOfDay || 'day') === timeOfDay) return; // 冇變唔好入 undo
+  const newData = structuredClone(data);
+  newData.environment = { ...(newData.environment || {}), timeOfDay };
+  await commitEdit(newData);
+}
+
+// 「編輯此鏡頭」掣：喺鏡頭視角嗰陣、而且揀選唔係睇緊嗰部
+// （揀咗另一部，或者未有揀選）嗰陣出。背景（阿瑤 v0.10.6
+// 回報）：入咗鏡頭視角想改嗰部機嘅 Z／焦距／瞄準，但鏡頭
+// 面板跟「揀選」行——揀咗第二部就出第二部嘅參數，要返自由
+// 視角撳標記先揀得返。俾一個明確掣：用家主動撳，先至揀返
+// 而家睇緊嗰部嚟編輯——揀選變動嚟自明確動作，唔經程式化
+// 切視角嗰啲路（嗰啲唔郁揀選嘅不變量冇破）。
+// 查修輪十放寬埋「未有揀選」：舊版嗰陣唔出呢個掣（理由係
+// 冇面板開住、冇混淆，同埋唔好食控制列一行，v0102 套件
+// 實測）——但阿瑤 v0.11.0 實測嗰陣正正係冇揀選入咗鏡頭
+// 視角，成個畫面冇一個入口俾佢編輯睇緊嗰部，唯有返自由
+// 視角撳標記。輪十視角掣 click 已經會跟手揀埋（見
+// makeViewButtons），冇揀選入鏡頭視角淨返程式化路徑嗰啲
+// 情況，呢個掣就係嗰啲情況嘅補口，值得嗰一行。
 const editViewedCamBtn = document.getElementById('editViewedCamBtn');
 function syncEditViewedCamBtn() {
   if (!editViewedCamBtn) return;
   const view = cameraLayer.getActiveView();
   const sel = editor.getSelectedCameraId();
-  const show = view !== 'free' && !!sel && sel !== view;
+  const show = view !== 'free' && sel !== view;
   editViewedCamBtn.style.display = show ? '' : 'none';
   if (show) {
     const data = sceneService.getData();
@@ -1406,6 +1762,9 @@ function doLayout() {
   document.body.classList.toggle('sheet-open', anyPanelOpen);
   if (frustumLayer) frustumLayer.setPanelOpen(anyPanelOpen);
   syncEditViewedCamBtn(); // 視角變咗（切視角／預覽出入經呢度）掣要跟
+  // 自由視角出圖嘅持久提示：真係入咗鏡頭視角就清走佢（使命
+  // 完成）；仲係自由視角就留住，唔好俾其他 layout 觸發清走
+  if (cameraLayer.getActiveView() !== 'free') clearOutputNoticeSticky();
   // 揀中工具列（實體／鏡頭，互斥唔會同時出）出咗嗰陣會食高度，
   // 畫布要讓位；面板就貼住工具列上面開。面板開住嗰陣工具列俾
   // CSS 收起（body.sheet-open），offsetHeight 自然係 0，唔使另計。
@@ -1455,7 +1814,11 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', doLa
 // 掣按功能分類入目錄，要用先顯示。顯隱規則喺 CSS（跟
 // #controls 嘅 data-console／data-active-group 屬性行），呢度
 // 只管狀態同接線：
-//   - 開機預設：窄屏（≤768px）收起、寬屏展開（桌面操作唔變）
+//   - 開機預設：窄屏收起、寬屏展開（桌面操作唔變）。窄屏定義
+//     查修輪十擴闊（阿大拍板）：闊 ≤768 或者 高 ≤500——橫向矮屏
+//     （915×412 嗰種）闊度唔窄但高度矮，行桌面版面嗰陣畫布剩
+//     返 57%（阿瑤 v0.11.0 實測）；CSS 嗰邊同一條 query，兩邊
+//     要一致（app.css #controls 嗰段註有寫）。
 //   - 開關掣任何闊度都用得（寬屏收起埋 = Draya 回報「頁腳
 //     長掛」嗰個常駐遮擋嘅出口）
 //   - 分類掣只影響窄屏展開嗰陣出邊組（CSS 規則），寬屏撳咗
@@ -1463,7 +1826,7 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', doLa
 //   - 窄屏嗰陣開 sheet 面板會自動收起控制台（面板同控制台
 //     爭底部空間，唔收嘅話畫布俾兩邊夾到冇咗——面板開嗰陣
 //     畫布要保住六成呢條驗收線就靠呢下）
-const narrowConsoleMq = window.matchMedia('(max-width: 768px)');
+const narrowConsoleMq = window.matchMedia('(max-width: 768px), (max-height: 500px)');
 const consoleToggleBtn = document.getElementById('consoleToggleBtn');
 function setConsoleOpen(open) {
   controlsEl.dataset.console = open ? 'open' : 'closed';
@@ -1498,7 +1861,9 @@ if (narrowConsoleMq.matches) setConsoleOpen(false);
 // 要留意）；過 40 先紅＝超預算。舊版 26 就出紅警告，但密場景
 // （便利店場景實測 33）根本係正常使用範圍，一超 25 就紅只會狼嚟
 // 咗冇人理——分級先至分到「保證線」同「真係要驚」嘅界線。
-// 三角形嗰行唔跟分級（冇人回報過三角形密），照舊過線先警告。
+// 三角形嗰行跟畫質級別（查修輪十）：精緻／輕巧級沿用舊線
+// 25,000（過線先警告）；高質級唔設線——HUD 照實顯示數字＋級別，
+// 唔出警告（嗰級嘅數字大係本質，唔係超預算）。
 function updateHud() {
   const s = renderLayer.stats();
   const dc = s.drawCalls;
@@ -1507,10 +1872,15 @@ function updateHud() {
     : dc > BUDGET.drawCalls
       ? ' <span class="hudWarn">⚠密場景（' + (BUDGET.drawCalls + 1) + '–' + BUDGET.drawCallsDense + '，弱機留意）</span>'
       : ' <span class="hudOk">✓流暢保證</span>';
-  const triWarn = s.triangles > BUDGET.triangles ? ' ⚠超預算' : '';
+  const tierDef = ASSET_TIERS[qualityTier];
+  const triWarn = tierDef.triBudget != null && s.triangles > tierDef.triBudget
+    ? ' <span class="hudWarn">⚠超預算</span>' : '';
+  const triBudgetText = tierDef.triBudget == null
+    ? '畫質 ' + tierDef.label + '，唔設線'
+    : '畫質 ' + tierDef.label + '，預算 ≤' + tierDef.triBudget;
   hudEl.innerHTML =
     'draw calls ' + dc + '（預算 ≤' + BUDGET.drawCalls + '）' + dcTier +
-    '\n三角形 ' + s.triangles + '（預算 ≤' + BUDGET.triangles + '）' + triWarn +
+    '\n三角形 ' + s.triangles + '（' + triBudgetText + '）' + triWarn +
     '\npixelRatio ' + s.pixelRatio + '（上限 ' + BUDGET.pixelRatioCap + '）';
   editor.updateOverlay(); // 名牌跟鏡頭／揀選郁，逐幀畫完順手更新
 }
@@ -1630,5 +2000,7 @@ window.__cameraActions = {
   addCamera, duplicateSelectedCamera, deleteSelectedCamera, renameSelectedCamera,
   commitSelectedCameraHeight, commitSelectedCameraPosition,
   commitSelectedCameraAim,
+  commitSelectedCameraAimTarget, commitSelectedCameraAimManual,
+  commitSelectedCameraAimPoint, commitSelectedCameraAimFree,
   commitSelectedCameraFocal, commitSelectedCameraAspect, commitCameraMove,
 };

@@ -53,6 +53,11 @@ export function createRenderLayer(stageEl) {
   let afterRender = null;         // 每畫完一幀嘅回調（例如更新 HUD）
   let firstFrameDone = false;
 
+  // 幀時間戳（畫質自動降級用，查修輪十）：齋記最近 240 幀嘅
+  // 渲染時刻。按需渲染之下，靜止嗰陣冇幀係正常，唔係慢——所以
+  // fpsEstimate 只喺最近 2 秒入面有夠多幀（≥10，即係用家真係
+  // 郁緊畫面）嗰陣先俾數，唔夠就回 null（冇得判，唔好亂降級）。
+  const frameTimes = [];
   function renderOnce() {
     if (!drawFrame) return;
     const camera = drawFrame();
@@ -60,6 +65,8 @@ export function createRenderLayer(stageEl) {
     renderer.render(threeScene, camera);
     firstFrameDone = true;
     dirty = false;
+    frameTimes.push(performance.now());
+    if (frameTimes.length > 240) frameTimes.shift();
     if (afterRender) afterRender();
   }
 
@@ -124,6 +131,14 @@ export function createRenderLayer(stageEl) {
         textures: renderer.info.memory.textures,
         pixelRatio: renderer.getPixelRatio(),
       };
+    },
+    // 最近 2 秒嘅實際渲染幀率估算（幀數 ÷ 2）：幀太少（畫面
+    // 靜止、冇嘢好判）回 null。俾畫質自動降級嗰邊用（main.js）。
+    fpsEstimate() {
+      const now = performance.now();
+      const recent = frameTimes.filter((t) => now - t <= 2000);
+      if (recent.length < 10) return null;
+      return recent.length / 2;
     },
   };
 }

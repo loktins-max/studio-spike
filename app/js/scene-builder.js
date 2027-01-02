@@ -11,8 +11,10 @@ import * as THREE from '../vendor/three.module.js';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { clone as cloneSkinned } from '../vendor/SkeletonUtils.js';
 import { mergeGeometries } from '../vendor/utils/BufferGeometryUtils.js';
-import { ASSET_SIZE, CHARACTER_HEIGHT, OBJECT_GLB, CHARACTER_GLB, colorOf, SEATED_HEAD_ABOVE_SEAT, PLACEHOLDER_SEATED_HEAD_Y } from './asset-catalog.js';
-import { remapAppearance, applyPose, POSE_PROP, attachHeldProp, DEFAULT_SEAT_Y } from './character-rig.js';
+import { ASSET_SIZE, CHARACTER_HEIGHT, OBJECT_GLB, CHARACTER_GLB, ASSET_TIERS, colorOf, seatedHeadAboveSeat, PLACEHOLDER_SEATED_HEAD_Y, headphoneFit } from './asset-catalog.js';
+import { remapAppearance, applyPose, POSE_PROP, attachHeldProp, DEFAULT_SEAT_Y, isSeatedPose } from './character-rig.js';
+import { hasCustomBounds, boundsOf } from './scene-bounds.js';
+import { buildHeadphoneNode } from './headphones.js';
 
 // 場景方位角（度）→ Three.js rotation.y（弧度，反號）
 export const rotY = (deg) => -(deg || 0) * Math.PI / 180;
@@ -27,25 +29,74 @@ export const posOf = (p) => new THREE.Vector3(p.x, p.y || 0, p.z);
 // 範本網格會標 userData.sharedGeo／sharedMat，dispose嗰陣跳過唔好殺
 // 共用資源（見 disposeSceneGraph）。
 const gltfLoader = new GLTFLoader();
-const templates = new Map(); // "object:<assetId>" / "character:<base>" → 範本根節點
+const templates = new Map(); // "object:<級別>:<assetId>" / "character:<級別>:<base>" → 範本根節點
 const templateLoading = new Map(); // 同上 key → 進行中嘅 Promise，唔好重複抓
 export const assetLoadErrors = []; // 載入失敗記錄（自動測試同診斷報告查呢度）
 
+// ---------- 畫質級別（查修輪十；鑄造採用 2027-01-02） ----------
+// 現行級別：'refined'（精緻，預設）／'high'（高質：物件＝
+// assets/ ultra、人物＝assets-cast/ 鑄造套——2027-01-02 阿大
+// 拍板採用，取代幾何版 ultra 人物）／'light'（輕巧）。
+// 級別係顯示設定，唔入場景 JSON、唔入 undo；切換嗰陣 main 會
+// setAssetTier 之後用同一份場景資料重新預載＋重砌（applyData），
+// 場景資料逐位不變。快取 key 入埋級別，三級範本可以並存，來回
+// 切換唔使重抓（記憶體換嚟嘅，素材總共得嗰幾 MB，接受）。
+let currentTier = 'refined';
+export function getAssetTier() { return currentTier; }
+export function setAssetTier(tier) {
+  if (!ASSET_TIERS[tier]) throw new Error('冇呢個畫質級別：' + tier);
+  currentTier = tier;
+}
+// 級別缺件跌返記錄：邊件喺邊級冇貨、用返高質級嗰件——刻意跌返
+// 唔係錯誤（唔入 assetLoadErrors），但要留痕俾查（測試／診斷）。
+export const assetTierFallbacks = [];
+const templateKey = (kind, id) => kind + ':' + currentTier + ':' + id;
+// 按級別換路徑段：目錄 URL 永遠指 assets/（高質），其餘兩級換段。
+// 發佈副本嗰邊四套樹齊全（build_publish.py 有跟），.glb／.gltf
+// 兩種副檔名都唔經呢度郁，換段唔影響。
+// 高質級「人物」例外（2027-01-02 鑄造採用）：唔用 assets/ 幾何
+// 版，改行 ASSET_TIERS.high.characterDirSegment（assets-cast/）；
+// 高質級「物件」照舊用返原 URL（assets/ ultra）。
+function tierUrl(url, tier, kind) {
+  if (tier === 'high') {
+    const seg = kind === 'character' ? ASSET_TIERS.high.characterDirSegment : null;
+    return seg ? url.replace('/assets/', seg) : url;
+  }
+  return url.replace('/assets/', ASSET_TIERS[tier].dirSegment);
+}
+
 function loadTemplate(kind, id, url) {
-  const key = kind + ':' + id;
+  const tier = currentTier;
+  const key = kind + ':' + tier + ':' + id;
   if (templates.has(key)) return Promise.resolve(true);
   if (!templateLoading.has(key)) {
-    templateLoading.set(key, gltfLoader.loadAsync(url).then((gltf) => {
+    const store = (gltf) => {
       gltf.scene.traverse((n) => {
         if (n.isMesh) { n.userData.sharedGeo = true; n.userData.sharedMat = true; }
       });
       templates.set(key, gltf.scene);
       return true;
-    }).catch((err) => {
-      // 載入失敗唔好拖垮成個場景：記低邊件出事，砌圖嗰陣嗰件用佔位
-      assetLoadErrors.push(key + '：' + err.message);
-      return false;
-    }));
+    };
+    templateLoading.set(key, gltfLoader.loadAsync(tierUrl(url, tier, kind)).then(store)
+      .catch((err) => {
+        // 嗰級冇呢件（缺件清單見 asset-catalog 檔頭）：跌返高質級
+        // 嗰件嚟用，留痕唔當錯誤；高質級都載唔到先至係真失敗，
+        // 跟舊路記低、砌圖嗰陣嗰件用佔位。跌返嗰件都要經
+        // tierUrl('high')：人物嘅「高質級嗰件」而家係鑄造套，
+        // 唔係 assets/ 幾何版（2027-01-02 採用輪）。
+        if (tier !== 'high') {
+          return gltfLoader.loadAsync(tierUrl(url, 'high', kind)).then((gltf) => {
+            assetTierFallbacks.push(key + '：' + ASSET_TIERS[tier].label +
+              '級冇呢件，用返高質級');
+            return store(gltf);
+          }).catch((err2) => {
+            assetLoadErrors.push(key + '：' + err2.message);
+            return false;
+          });
+        }
+        assetLoadErrors.push(key + '：' + err.message);
+        return false;
+      }));
   }
   return templateLoading.get(key);
 }
@@ -72,7 +123,7 @@ export function preloadAssets(data) {
 function buildObjectNode(obj) {
   const size = ASSET_SIZE[obj.assetId] || { w: 0.5, h: 0.5, d: 0.5, color: 0x999999 };
   const group = new THREE.Group();
-  const template = templates.get('object:' + obj.assetId);
+  const template = templates.get(templateKey('object', obj.assetId));
   if (template) {
     // 真 GLB：clone 範本（幾何／材質共用）。GLB 幾何本身已經貼地、
     // 置中（入庫嗰陣處理好，window 係中心原點——同 JSON 嘅 y 語義一致），
@@ -115,13 +166,23 @@ function seatLocalYFor(sceneData, ch) {
   if (!ch.supportId || !sceneData) return null;
   const support = (sceneData.objects || []).find((o) => o.id === ch.supportId);
   if (!support) return null;
-  const seat = ASSET_SIZE[support.assetId]?.seat;
+  const size = ASSET_SIZE[support.assetId];
+  let seat = size?.seat;
   if (seat == null) return null;
+  // 雙層支撐物（而家得 tram_body）：目錄另有 seatUpper（上層座面）。
+  // 點揀：人物原點 y 高過下層座面嘅世界高度嗰陣，即係場景資料
+  // 已經將人物原點擺咗上上層地板（電車上層原點 y = 車身 y +
+  // 上層地板 2.48），用上層座面；否則用下層。兩層數字都係相對
+  // 支撐物原點、同一個 scale 計法。
+  if (size.seatUpper != null
+      && (ch.position.y || 0) > (support.position.y || 0) + seat * (support.scale || 1)) {
+    seat = size.seatUpper;
+  }
   return (support.position.y || 0) + seat * (support.scale || 1) - (ch.position.y || 0);
 }
 
 function buildCharacterNode(ch, sceneData) {
-  const template = templates.get('character:' + ch.base);
+  const template = templates.get(templateKey('character', ch.base));
   if (template) return buildRigCharacterNode(ch, sceneData, template);
   return buildPlaceholderCharacterNode(ch);
 }
@@ -140,11 +201,27 @@ function buildRigCharacterNode(ch, sceneData, template) {
   });
   remapAppearance(inner, ch.appearance);
   applyPose(inner, ch.pose, { seatLocalY: seatLocalYFor(sceneData, ch) });
+  // 頭戴式耳機（appearance.headphones，v0.2）：掛喺頭骨上面，
+  // 跟頭轉／跟姿勢行（fit 數字喺 asset-catalog，按級別揀：
+  // 高質級鑄造人物用 HEADPHONE_FIT_CAST、其餘用 HEADPHONE_FIT）。
+  // 喺 remap／applyPose 之後先掛：耳機唔行
+  // 哨兵換色系統，唔好俾 remap 掃到；骨骼姿勢已經套好，掛嗰陣
+  // 頭骨喺綁定位，子節點位置用頭骨本地座標啱啱好。搵唔到頭骨
+  // 或者基底冇 fit 表就唔掛（唔好成個人物死）——五個真基底
+  // 全部有 fit 表，行到呢句即係資料出咗問題，照砌落去等測試捉。
+  if (ch.appearance?.headphones) {
+    const fit = headphoneFit(ch.base, currentTier);
+    let headBone = null;
+    inner.traverse((n) => {
+      if (!headBone && n.isBone && String(n.name).replace(/[^a-zA-Z0-9]/g, '') === 'head') headBone = n;
+    });
+    if (fit && headBone) headBone.add(buildHeadphoneNode(fit));
+  }
   // 持物姿勢：道具範本 clone 一份掛上手骨（範本幾何／材質共用，
   // dispose 規則同物件範本一樣；每件道具 +1 draw call）
   const propSpec = POSE_PROP[ch.pose];
   if (propSpec) {
-    const propTemplate = templates.get('object:' + propSpec.assetId);
+    const propTemplate = templates.get(templateKey('object', propSpec.assetId));
     if (propTemplate) attachHeldProp(inner, ch.pose, propTemplate.clone(true));
   }
   group.add(inner);
@@ -178,7 +255,7 @@ function buildPlaceholderCharacterNode(ch) {
   const topMat = new THREE.MeshLambertMaterial({ color: colorOf(ch.appearance?.topColor, 0x3f7ad9) });
   const bottomMat = new THREE.MeshLambertMaterial({ color: colorOf(ch.appearance?.bottomColor, 0x44484f) });
   const skinMat = new THREE.MeshLambertMaterial({ color: 0xe8c39a });
-  if (ch.pose === 'sit') {
+  if (isSeatedPose(ch.pose)) {
     // 坐姿佔位：patpat 喺 0.45 米坐面高度 + 上身 + 頭，大髀向前一嚿
     const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.18, 0.55, 10), topMat);
     torso.position.y = 0.45 + 0.28;
@@ -199,6 +276,21 @@ function buildPlaceholderCharacterNode(ch) {
   }
   // 面向指示：同真人物共用同一支箭（editorOnly 標記喺 buildFacingArrow 度）
   group.add(buildFacingArrow());
+  // 頭戴式耳機（appearance.headphones，v0.2）：佔位人物冇骨，
+  // 冇頭骨可掛——直接掛 group，按佔位頭球幾何即場計 fit
+  // （坐姿頭球心 1.16／半徑 0.13；企姿頭球心 = 身高 ×0.895、
+  // 半徑 = 身高 ×0.075，同上面砌頭嗰組數一致）。限制照直記：
+  // 佔位姿勢本身唔轉頭（幾何寫死），所以「唔跟頭轉」喺佔位
+  // 身上冇分別；真基底嗰條路係掛頭骨跟住轉（見上面 rig 版）。
+  if (ch.appearance?.headphones) {
+    const fit = ch.pose === 'sit'
+      ? { centreY: 1.16, centreZ: 0, earY: 1.15, cupX: 0.154, bandRx: 0.157, bandRy: 0.142, cupR: 0.052 }
+      : (() => {
+          const headR = height * 0.075, centreY = height * 0.895;
+          return { centreY, centreZ: 0, earY: centreY - headR * 0.1, cupX: headR + 0.024, bandRx: headR + 0.027, bandRy: headR + 0.012, cupR: Math.max(0.045, headR * 0.72) };
+        })();
+    group.add(buildHeadphoneNode(fit));
+  }
 
   group.position.copy(posOf(ch.position));
   // 註：坐姿佔位模型本身以 0.45 米坐面高度起；同 supportId 嗰件家具嘅精確
@@ -257,15 +349,16 @@ function buildCameraMarker(cam, targetPos) {
 // （註：本輪第一版探針未刷新鏡頭逆矩陣，量過 −7.3% 嗰啲假數，
 // 已用修正探針重錄基線，假數冇入任何記錄——量法見套件檔頭。）
 // 真模型：坐面高度跟砌圖同一出處（supportId 查支撐物 seat、
-// 冇就預設 0.45）＋頭中心高出坐面（asset-catalog
-// SEATED_HEAD_ABOVE_SEAT，骨骼表推算），再乘 heightScale——
+// 冇就預設 0.45）＋頭中心高出坐面（asset-catalog 按級別揀表：
+// 高質級鑄造人物用 SEATED_HEAD_ABOVE_SEAT_CAST 實測數、其餘
+// 用 SEATED_HEAD_ABOVE_SEAT 骨骼表推算數），再乘 heightScale——
 // 砌圖嗰邊 group.scale.y 就係咁縮，瞄準跟返同一套先對得返
 // 畫出嚟嗰個頭。佔位人物：幾何本身寫死（頭中心 1.16、唔計
 // supportId、唔食 heightScale），瞄準照跟嗰個數，唔扮精確。
 export function seatedHeadAimOffsetY(sceneData, ch) {
   if (!CHARACTER_GLB[ch.base]) return PLACEHOLDER_SEATED_HEAD_Y;
   const seatLocalY = seatLocalYFor(sceneData, ch) ?? DEFAULT_SEAT_Y;
-  return (seatLocalY + (SEATED_HEAD_ABOVE_SEAT[ch.base] ?? 0.78)) * (ch.heightScale || 1);
+  return (seatLocalY + (seatedHeadAboveSeat(ch.base, currentTier) ?? 0.78)) * (ch.heightScale || 1);
 }
 
 // 攝影機對準邊度：targetPoint（用家手動定落嘅點）行先 →
@@ -284,7 +377,7 @@ export function resolveTarget(sceneData, cam) {
     if (ent) {
       const p = posOf(ent.position);
       if (ent.base) {
-        p.y += ent.pose === 'sit' ? seatedHeadAimOffsetY(sceneData, ent) : 1.35;
+        p.y += isSeatedPose(ent.pose) ? seatedHeadAimOffsetY(sceneData, ent) : 1.35;
       } else {
         p.y += (ASSET_SIZE[ent.assetId]?.h || 0.5) / 2;
       }
@@ -327,13 +420,20 @@ export function targetPointForAim(cam, yawDeg, pitchDeg, distance) {
 
 // ---------- 成個場景 ----------
 
-// 環境預設（日／黃昏／夜＋霧）→ 背景色同燈光強度。
+// 環境預設（日／黃昏／夜／暖夜＋霧）→ 背景色同燈光強度。
 // 燈光本體由渲染層建立（恆常存在），呢度只係按場景設定調佢哋。
+// night_warm（查修輪十加）：夜景嘅暖光變體——街燈／招牌嗰種橙黃
+// 夜光（背景深暖啡、主光源暖橙），俾室外夜景（電車街景嗰類）用；
+// 原有 night 係冷藍月光，室內舊場景照用，預設同數值完全冇變。
+// schema timeOfDay 枚舉同步加咗 night_warm（v0.2 追補，純加值、
+// 向後相容）；揀法：場景 JSON 寫 timeOfDay: "night_warm"，或者
+// 控制台「場景」組嘅環境掣切過去。
 export function applyEnvironment(threeScene, env) {
   const conf = {
     day:   { bg: 0xbfd9e8, hemi: 0.85, sun: 1.0,  sunColor: 0xffffff },
     dusk:  { bg: 0xe0aa7a, hemi: 0.6,  sun: 0.7,  sunColor: 0xffb37a },
     night: { bg: 0x1c2733, hemi: 0.3,  sun: 0.25, sunColor: 0x9ab8e8 },
+    night_warm: { bg: 0x2a1a10, hemi: 0.35, sun: 0.5, sunColor: 0xff9a3c },
   }[env?.timeOfDay || 'day'];
   threeScene.background = new THREE.Color(conf.bg);
   threeScene.children.filter((x) => x.isHemisphereLight)
@@ -349,26 +449,55 @@ export function buildSceneGraph(sceneData) {
   const group = new THREE.Group();
   const camMarkers = [];
 
-  // 地面：6×6 米，0.5 米格線（幫眼估距離，唔係正式場景）
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(6, 6),
-    new THREE.MeshLambertMaterial({ color: 0x3d434c }),
-  );
-  floor.rotation.x = -Math.PI / 2;
-  group.add(floor);
-  const grid = new THREE.GridHelper(6, 12, 0x6a7280, 0x525963);
-  grid.position.y = 0.001;
-  group.add(grid);
-  // 後牆＋左牆（半透明，提示室內範圍；兩幅牆共用一隻 material）
-  const wallMat = new THREE.MeshLambertMaterial({
-    color: 0x8a8f98, transparent: true, opacity: 0.25, side: THREE.DoubleSide,
-  });
-  const backWall = new THREE.Mesh(new THREE.PlaneGeometry(5, 2.6), wallMat);
-  backWall.position.set(0, 1.3, -2);
-  const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(4, 2.6), wallMat);
-  leftWall.rotation.y = Math.PI / 2;
-  leftWall.position.set(-2.5, 1.3, 0);
-  group.add(backWall, leftWall);
+  if (!hasCustomBounds(sceneData)) {
+    // 地面：6×6 米，0.5 米格線（幫眼估距離，唔係正式場景）
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(6, 6),
+      new THREE.MeshLambertMaterial({ color: 0x3d434c }),
+    );
+    floor.rotation.x = -Math.PI / 2;
+    group.add(floor);
+    const grid = new THREE.GridHelper(6, 12, 0x6a7280, 0x525963);
+    grid.position.y = 0.001;
+    // 格線係編輯輔助，唔係場景內容：標記 editorOnly，出圖（乾淨圖／
+    // 溝通圖／總覽圖）嗰陣經 editor-layer.hideSelectionVisuals 收起，
+    // 同視錐／選取圈／面向箭頭同一套政策（查修輪十）。街景整合嗰陣
+    // 發現格線漏入出圖，軟件 GL 仲會喺格線邊出梯級假象——格線唔入
+    // 出圖之後，假象喺出圖度自動消失；編輯畫面（軟件 GL）仍可能
+    // 見到梯級，嗰個只係編輯輔助嘅顯示假象，唔影響成品。
+    grid.userData.editorOnly = true;
+    group.add(grid);
+    // 後牆＋左牆（半透明，提示室內範圍；兩幅牆共用一隻 material）
+    const wallMat = new THREE.MeshLambertMaterial({
+      color: 0x8a8f98, transparent: true, opacity: 0.25, side: THREE.DoubleSide,
+    });
+    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(5, 2.6), wallMat);
+    backWall.position.set(0, 1.3, -2);
+    const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(4, 2.6), wallMat);
+    leftWall.rotation.y = Math.PI / 2;
+    leftWall.position.set(-2.5, 1.3, 0);
+    group.add(backWall, leftWall);
+  } else {
+    // 自帶 bounds 嘅場景（v0.2，室外／大場景）：地面按 bounds
+    // 大細砌（闊 × 深、置中喺 bounds 中心），格線跟住最大邊
+    // （0.5 米一格）；唔起室內嗰兩幅牆——室外冇牆，邊界由
+    // frustum 層嘅殼稜線框標示（嗰邊跟 bounds 畫）。
+    const b = boundsOf(sceneData);
+    const w = b.maxX - b.minX, d = b.maxZ - b.minZ;
+    const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, d),
+      new THREE.MeshLambertMaterial({ color: 0x3d434c }),
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(cx, 0, cz);
+    group.add(floor);
+    const gridSize = Math.max(w, d);
+    const grid = new THREE.GridHelper(gridSize, Math.max(2, Math.round(gridSize / 0.5)), 0x6a7280, 0x525963);
+    grid.position.set(cx, 0.001, cz);
+    grid.userData.editorOnly = true; // 同室內分支：格線唔入出圖（查修輪十）
+    group.add(grid);
+  }
 
   sceneData.objects.filter((o) => !o.hidden).forEach((o) => group.add(buildObjectNode(o)));
   sceneData.characters.filter((c) => !c.hidden).forEach((c) => group.add(buildCharacterNode(c, sceneData)));

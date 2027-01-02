@@ -8,7 +8,7 @@ import { validateScene, formatValidationErrors } from '../../shared/scene-valida
 import { buildSceneGraph, disposeSceneGraph, applyEnvironment, preloadAssets } from './scene-builder.js';
 
 // 路徑以本模組位置計（唔好用頁面相對路徑，搬頁面嗰陣唔會斷）
-const SCHEMA_URL = new URL('../../schema/scene-schema-v0.1.json', import.meta.url);
+const SCHEMA_URL = new URL('../../schema/scene-schema-v0.2.json', import.meta.url);
 const DEMO_SCENE_URL = new URL('../../schema/example-scene.json', import.meta.url);
 
 // deps：threeScene（渲染層嘅場景本體）、onSceneChanged(data, camMarkers)

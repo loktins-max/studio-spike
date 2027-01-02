@@ -84,7 +84,7 @@ const SRGB_LUT = (() => {
 // 俾拒＋指引唔係錯誤，唔好掛紅橫額遮面板，Inori 回報查修輪二）、
 // onStatus（控制列狀態字）、requestLayout（預覽入／出嗰陣 UI 顯隱
 // 變咗，請主程式重計版面）
-export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneData, onError, onNotice, onStatus, requestLayout }) {
+export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneData, onError, onNotice, onStatus, onFreeViewOutput, requestLayout }) {
   const notice = onNotice || onError; // 後備：冇接 onNotice 嗰陣唔好靜靜冇聲
   const { renderer, scene } = renderLayer;
   let target = null;        // 重用嘅離屏 render target（出圖嗰刻先用）
@@ -178,8 +178,16 @@ export function createOutputLayer({ renderLayer, cameraLayer, editor, getSceneDa
   function requireActiveCamera(actionLabel) {
     const cam = activeCamera();
     if (!cam) {
-      notice('出' + actionLabel + '之前，請先切去一個鏡頭視角' +
-        '（而家係自由視角，唔知你想出邊部機）');
+      // 自由視角出圖：唔好齋出一個 4 秒 toast 就算（Inori v0.11.0
+      // 實測「撳咗冇反應」——toast 太短、又唔入任何記錄，過咗
+      // 就冇痕）。有接 onFreeViewOutput 嗰陣行嗰邊：toast 照出，
+      // 加一個持久提示留喺出圖狀態位（去到揀咗鏡頭先清）＋入
+      // 診斷提示記錄；冇接先跌返齋 notice 兜底（查修輪十）。
+      if (onFreeViewOutput) onFreeViewOutput(actionLabel);
+      else {
+        notice('出' + actionLabel + '之前，請先切去一個鏡頭視角' +
+          '（而家係自由視角，唔知你想出邊部機）');
+      }
       return null;
     }
     return cam;

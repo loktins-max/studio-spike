@@ -31,11 +31,14 @@
 import * as THREE from '../vendor/three.module.js';
 import { rotY } from './scene-builder.js';
 import { ASSET_SIZE, CHARACTER_HEIGHT } from './asset-catalog.js';
+import { entityDragRange, cameraRange } from './scene-bounds.js';
+import { noteEvent } from './diagnostics.js';
 
 const TAP_SLOP_PX = 6;    // 鬆手嗰陣郁動少過呢個距離當輕點，唔當拖移
-const FLOOR_LIMIT = 2.9;  // 實體拖移夾喺場地範圍內（地面 6×6 米，留返少少邊）
-const CAM_LIMIT = 5.5;    // 鏡頭拖移範圍：俾企出間房喺街外望入嚟（地面得 6 米
-                          // 闊，鏡頭企位唔受地面限制；schema vec3 本身冇範圍）
+// 拖移夾位（v0.2 使能輪起跟場景 bounds 走，scene-bounds.js）：
+// 冇 bounds 嗰陣 entityDragRange／cameraRange 回返舊常數——實體
+// ±2.9（地面 6×6 米留邊）、鏡頭 ±5.5（俾企出間房喺街外望入嚟），
+// 逐位照舊；有 bounds 就跟場景盒（實體入縮 0.1、鏡頭向外放寬）。
 const HIGHLIGHT_EMISSIVE = 0x7a3c0d; // 揀中亮邊：深橙（同 accent 橙同系，又唔會遮晒原色）
 const RING_COLOR = 0xd97b29;         // 地面光環：同 app accent 橙一致
 
@@ -114,6 +117,32 @@ export function createEditorLayer(deps) {
   }
 
   // ---------- 揀中標示（光環＋亮邊＋名牌） ----------
+  // 光環擺位憑證（查修輪十，Draya 選取圈錯位回報嘅結構性修法）：
+  // 光環嘅位置／大細只有 refreshSelectionVisual（同拖移／縮放
+  // 預覽嗰幾條跟節點行嘅路）先准寫；但 updateOverlay 每幀都會
+  // 按揀選狀態將光環 visible=true——佢唔擺位。兩者之間只要有
+  // 任何一條路令「揀選／節點表」變咗而擺位未跟（或者擺位嗰陣
+  // 用嘅節點已經唔係而家嗰個），updateOverlay 就會將一隻停喺
+  // 舊位（最壞係出廠預設位）嘅光環顯示出嚟——呢個正正係
+  // 「大橙圈喺錯嘅地面位、draw calls 多咗 1」嗰個病徵形狀。
+  // 我哋兩輪深序列＋輪十 300 步模糊測試都重現唔到實例，但
+  // 結構上嘅窿喺度：修法係俾擺位留憑證——refreshSelectionVisual
+  // 每次擺位記低 {kind, id, node}；updateOverlay 顯示光環之前
+  // 要核對憑證同而家嘅揀選＋節點表係同一個節點先准顯示，
+  // 對唔上就收起兼喺診斷提示記錄留痕（下次真機再現，報告
+  // 會自己講返發生咩事，唔使再靠估）。
+  let ringPlacedFor = null; // { kind: 'camera'|'entity', id, node } | null
+  let ringGateTripped = false; // 憑證唔對而收起嗰陣，留痕一次就夠（逐幀唔好洗版）
+  function ringGateOk(kind, id, node) {
+    const ok = !!ringPlacedFor && ringPlacedFor.kind === kind &&
+      ringPlacedFor.id === id && ringPlacedFor.node === node;
+    if (!ok && !ringGateTripped) {
+      ringGateTripped = true;
+      noteEvent('選取圈憑證唔對（' + kind + '：' + id + '）——光環已收起，冇顯示喺未擺位嘅位置');
+    }
+    if (ok) ringGateTripped = false;
+    return ok;
+  }
   function clearHighlight() {
     highlightedMats.forEach(({ mat, emissive }) => mat.emissive.setHex(emissive));
     highlightedMats = [];
@@ -146,12 +175,14 @@ export function createEditorLayer(deps) {
       const cam = cameraOf(selectedCameraId);
       if (!camNode || !cam) {
         ring.visible = false;
+        ringPlacedFor = null;
         labelEl.style.display = 'none';
         return;
       }
       ring.scale.setScalar(0.34 + 0.12);
       ring.position.x = camNode.position.x;
       ring.position.z = camNode.position.z;
+      ringPlacedFor = { kind: 'camera', id: selectedCameraId, node: camNode };
       ring.visible = deps.isEditViewActive();
       labelEl.textContent = cam.name || cam.id;
       return;
@@ -160,6 +191,7 @@ export function createEditorLayer(deps) {
     const ent = selectedId ? entityOf(selectedId) : null;
     if (!node || !ent) {
       ring.visible = false;
+      ringPlacedFor = null;
       labelEl.style.display = 'none';
       return;
     }
@@ -168,6 +200,7 @@ export function createEditorLayer(deps) {
     ring.scale.setScalar(r);
     ring.position.x = node.position.x;
     ring.position.z = node.position.z;
+    ringPlacedFor = { kind: 'entity', id: selectedId, node };
     ring.visible = deps.isEditViewActive();
     labelEl.textContent = ent.data.name || ent.data.id;
   }
@@ -269,9 +302,9 @@ export function createEditorLayer(deps) {
     if (Math.abs(e.clientX - active.startClientX) > TAP_SLOP_PX ||
         Math.abs(e.clientY - active.startClientY) > TAP_SLOP_PX) active.moved = true;
     // 只郁 x／z：y 永遠係資料原值（拖移平面本身就喺嗰個高度），唔會拖到物件離地或者沉落去
-    const limit = active === camDrag ? CAM_LIMIT : FLOOR_LIMIT; // 鏡頭企位唔受地面限制（街外望入）
-    active.node.position.x = THREE.MathUtils.clamp(p.x - active.offsetX, -limit, limit);
-    active.node.position.z = THREE.MathUtils.clamp(p.z - active.offsetZ, -limit, limit);
+    const range = active === camDrag ? cameraRange(sceneData) : entityDragRange(sceneData); // 鏡頭企位唔受場地限制（街外望入）
+    active.node.position.x = THREE.MathUtils.clamp(p.x - active.offsetX, range.minX, range.maxX);
+    active.node.position.z = THREE.MathUtils.clamp(p.z - active.offsetZ, range.minZ, range.maxZ);
     ring.position.x = active.node.position.x;
     ring.position.z = active.node.position.z;
     deps.onDirty(); // 拖移期間逐個 move 標 dirty —— 按需渲染之下等於連續出幀
@@ -444,8 +477,8 @@ export function createEditorLayer(deps) {
     },
 
     // 出圖專用：暫時收起揀選標示（光環＋亮邊＋名牌）＋全部 editorOnly
-    // 編輯指示物（而家係人物腳邊支面向箭頭，scene-builder 砌嗰陣標記
-    // 咗 userData.editorOnly），出完圖叫返 showSelectionVisuals 還原。
+    // 編輯指示物（人物腳邊支面向箭頭＋場景格線，scene-builder 砌嗰陣
+    // 標記咗 userData.editorOnly），出完圖叫返 showSelectionVisuals 還原。
     // 靜圖輸出唔可以有編輯標示，但光環／箭頭係場景入面嘅真 mesh、
     // 亮邊係材質狀態——由擁有標示嘅呢層負責收起同還原，唔好等輸出層
     // 伸手入嚟改（佢唔知邊啲材質改過、邊啲節點係指示物）。
@@ -457,13 +490,18 @@ export function createEditorLayer(deps) {
       clearHighlight();
       labelEl.style.display = 'none';
       captureHiddenNodes = [];
-      entityNodes.forEach((node) => {
-        node.traverse((child) => {
-          if (child.userData.editorOnly && child.visible) {
-            child.visible = false;
-            captureHiddenNodes.push(child);
-          }
-        });
+      // 行勻成個渲染場景收 editorOnly：面向箭頭喺實體節點入面、
+      // 格線喺場景組根層（scene-builder 砌圖嗰陣標記），兩邊都係
+      // 呢度一網打盡（查修輪十：格線之前唔喺實體節點入面，齋行
+      // 實體表會漏咗佢——街景整合嗰陣就係咁漏入出圖）。光環唔係
+      // editorOnly（上面已經收咗）、視錐組都唔係（佢哋靠視角
+      // 顯隱，唔喺呢度掂）。只收「而家見到」嗰啲，還原嗰陣先唔會
+      // 將本來收起嘅嘢誤開返。
+      threeScene.traverse((child) => {
+        if (child.userData.editorOnly && child.visible) {
+          child.visible = false;
+          captureHiddenNodes.push(child);
+        }
       });
     },
     showSelectionVisuals() {
@@ -481,6 +519,13 @@ export function createEditorLayer(deps) {
       if (selectedCameraId) {
         const camNode = cameraNodes.get(selectedCameraId);
         if (!camNode || !deps.isEditViewActive()) {
+          labelEl.style.display = 'none';
+          ring.visible = false;
+          return;
+        }
+        // 顯示之前核對擺位憑證（見 ringPlacedFor 註）：對唔上
+        // 就收起，唔好將未擺位嘅光環顯示喺舊位／預設位。
+        if (!ringGateOk('camera', selectedCameraId, camNode)) {
           labelEl.style.display = 'none';
           ring.visible = false;
           return;
@@ -503,6 +548,11 @@ export function createEditorLayer(deps) {
         ring.visible = false;
         return;
       }
+      if (!ringGateOk('entity', selectedId, node)) {
+        labelEl.style.display = 'none';
+        ring.visible = false;
+        return;
+      }
       ring.visible = true;
       const rect = canvas.getBoundingClientRect();
       const v = new THREE.Vector3(
@@ -512,6 +562,19 @@ export function createEditorLayer(deps) {
       labelEl.style.display = 'block';
       labelEl.style.left = (rect.left + (v.x * 0.5 + 0.5) * rect.width) + 'px';
       labelEl.style.top = (rect.top + (-v.y * 0.5 + 0.5) * rect.height) + 'px';
+    },
+
+    // 測試／除錯用：光環擺位憑證狀態（查修輪十）——測試要核實
+    // 「圈顯示嗰陣憑證一定對得上」，唔好齋睇位置事後冇事就算。
+    debugRing() {
+      return {
+        placedFor: ringPlacedFor
+          ? { kind: ringPlacedFor.kind, id: ringPlacedFor.id } : null,
+        gateTripped: ringGateTripped,
+        visible: ring.visible,
+        position: [ring.position.x, ring.position.z],
+        scale: ring.scale.x,
+      };
     },
 
     // 測試／除錯用：將一個實體嘅中心投影去螢幕 client 座標

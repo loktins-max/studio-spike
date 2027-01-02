@@ -157,34 +157,92 @@
 //      （淡出×非高亮 = 最淡嗰角）。平面圖足跡同步拉開：高亮
 //      填充不透明度 0.35→0.5。draw call +0（同一組 mesh／
 //      同一份 vertex alpha 機制）。
+//   10. 裁剪盒跟場景走（2027-01-01 v0.2 使能輪）：舊版 ROOM_BOX
+//       係寫死常數；今輪改為 setScene 嗰陣按場景 bounds 定盒
+//       （scene-bounds.js：冇 bounds = 預設房殼，數字同舊
+//       ROOM_BOX 逐位一樣）。連帶跟住行嘅：rayBoxExit／角點
+//       夾／體積求交平面組／開放面組／殼稜線框／小地圖窗口，
+//       全部用同一盒——保證口徑跟住改做「成個畫出嚟嘅視錐
+//       形狀都喺嗰個場景自己嘅 bounds 之內」，室內場景嗰句
+//       保證同舊版逐位同義（盒 = 房殼）。視錐長度上限改跟
+//       bounds 長邊縮放（frustumLengthMax，室內計返 7）。室外
+//       場景嘅截斷主力係 raycast 撞真幾何（門面／車身），盒
+//       只做最後上限——呢個口徑係評估文件第 2.3 節定落嘅，
+//       唔好將室外盒講成「房殼延伸」。
+//   11. 邊線淡出跟填充三角行（2027-01-01 查修輪十，阿瑤 v0.11.0
+//       回報「填充淡咗但邊線仲伸出殼外好遠」）：決定 8 嗰陣邊線
+//       用自己一套準則（兩端點同貼一幅開放面先淡）——但淡出三角
+//       嘅斜邊（一端貼開放面、一端喺錐身）唔合嗰個準則，保持
+//       全實：嗰啲邊由開放面拉返去 apex 方向，投影出實房輪廓
+//       之外，肉眼就係一條條實線伸出殼外（填充明明已經淡咗）。
+//       幾何本身冇出界（邊全部嚟自裁剪後三角），問題同決定 8
+//       一樣係顯示分組唔一致。修法：邊線分組改跟填充——一段邊
+//       只要係「任何一個淡出三角嘅邊」，就跟住淡出（同一個
+//       FADE_ALPHA、再乘決定 9 嘅主次係數）。呢個準則包埋舊
+//       準則（兩端點同貼開放面嗰段邊，佢所屬嘅三角必然有 ≥2
+//       頂點貼嗰幅面＝淡出三角），唔會令之前淡開嗰啲變實；
+//       殼界本身由稜線框（決定 7，實色琥珀）標示，唔靠視錐邊
+//       線留界，淡晒貼面邊都唔會令間房冇咗界。小地圖足印照舊
+//       唔跟淡出（決定 8）。
+//   12. 平面圖開關跟用家設定行（2027-01-01 查修輪十，阿瑤問
+//       「重設場景之後平面圖仲開住，係咪預期」——係，寫明）：
+//       平面圖開關係「用家嘅顯示偏好」，唔係場景資料——場景
+//       重設／切換場景／匯入都唔准食咗佢：開住就繼續開住，關
+//       住就繼續關住（實作本身就係咁：minimapOn 係呢層自己嘅
+//       狀態，setScene 唔掂佢；輪十加咗回歸斷言鎖住呢個行為）。
+//       決定 6b 講嘅「唔跨場景保存」澄清返：意思係唔寫入儲存、
+//       唔跨 app 重開（每次開 app 都係關，嗰句不變）；同一個
+//       session 入面換場景就跟用家設定行，兩句唔矛盾。
 //
 // 呢層唔改場景資料、唔入 undo、唔觸發自動儲存——純顯示。
 import * as THREE from '../vendor/three.module.js';
 import { posOf, resolveTarget } from './scene-builder.js';
 import { fovFromFocal, aspectOf } from './camera-layer.js';
 import { ASSET_SIZE } from './asset-catalog.js';
+import { DEFAULT_BOUNDS, boundsOf, hasCustomBounds, frustumLengthMax } from './scene-bounds.js';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const LENGTH_PAST_TARGET = 1.25; // 視錐去到目標距離嘅倍數
 const LENGTH_MIN = 2;            // 最短（米）：近景機都睇到個範圍形狀
-const LENGTH_MAX = 7;            // 最長（米）：房間對角都唔好射出界太遠
 const HIT_PULLBACK = 0.98;       // 截斷位唔好貼正障礙物表面（留 2%）
 const LENGTH_FLOOR = 0.15;       // 截斷下限：部機貼住障礙物嗰陣視錐唔好塌成一點
 // 房界（見檔頭決定 2f）：唔係地板嘅 ±3 盒，係「房殼」——後牆
 // 平面 z=-2、左牆平面 x=-2.5（scene-builder 砌嗰兩幅牆嘅位置，
 // 牆平面延伸做界，唔理幅牆本身闊幾多）、開放嗰兩邊先用地板邊
-// x/z +3、頂係牆高 2.6、底係地板 0。改 scene-builder 房殼尺寸
-// 嗰陣呢度要一齊改。
-const ROOM_BOX = { minX: -2.5, maxX: 3, minY: 0, maxY: 2.6, minZ: -2, maxZ: 3 };
-// 開放殼面（決定 8）：前／右／頂三幅——喺 3D 場景入面冇實物
-// （冇前牆、冇右牆、冇天花），得稜線框標示。貼住呢三幅面嘅
-// 視錐三角要淡出；後（z=-2）／左（x=-2.5）／底（y=0）係實面
-// （真牆／地板），唔喺呢張清單，貼住都保持實色。
-const OPEN_PLANES = [
-  { axis: 'z', value: ROOM_BOX.maxZ }, // 前
-  { axis: 'x', value: ROOM_BOX.maxX }, // 右
-  { axis: 'y', value: ROOM_BOX.maxY }, // 頂
-];
+// x/z +3、頂係牆高 2.6、底係地板 0。
+// v0.2 使能輪（2027-01-01）起，個盒跟場景走：場景冇自帶
+// bounds 就用 scene-bounds 嘅預設房殼（同上面嗰組數逐位一樣，
+// 室內行為不變）；有 bounds（室外／大場景）就成盒用場景嗰個。
+// 視錐長度上限同樣跟 bounds 縮放（frustumLengthMax：室內計返
+// 舊常數 7，逐位不變）。開放殼面（決定 8）嘅定義跟住盒行：
+// 前／右／頂（maxZ／maxX／maxY）三幅冇實物面——室外場景一樣
+// 冇呢三幅面（得地板係實面，後／左靠真幾何 raycast 截斷），
+// 所以同一套淡出邏輯照用，唔使分兩套。
+function openPlanesOf(b) {
+  return [
+    { axis: 'z', value: b.maxZ }, // 前
+    { axis: 'x', value: b.maxX }, // 右
+    { axis: 'y', value: b.maxY }, // 頂
+  ];
+}
+function roomPlanesOf(b) {
+  return [
+    { axis: 'x', value: b.minX, keepAbove: true },
+    { axis: 'x', value: b.maxX, keepAbove: false },
+    { axis: 'y', value: b.minY, keepAbove: true },
+    { axis: 'y', value: b.maxY, keepAbove: false },
+    { axis: 'z', value: b.minZ, keepAbove: true },
+    { axis: 'z', value: b.maxZ, keepAbove: false },
+  ];
+}
+function shellCornersOf(b) {
+  return [
+    [b.minX, b.minY, b.minZ], [b.maxX, b.minY, b.minZ],
+    [b.maxX, b.minY, b.maxZ], [b.minX, b.minY, b.maxZ],
+    [b.minX, b.maxY, b.minZ], [b.maxX, b.maxY, b.minZ],
+    [b.maxX, b.maxY, b.maxZ], [b.minX, b.maxY, b.maxZ],
+  ];
+}
 const PLANE_TOL = 1e-3;  // 「貼住幅面」嘅容差（米）：裁剪交點係插值計出嚟，留 1mm 鬆動
 const FADE_ALPHA = 0.33; // 淡出組 vertex alpha（實色組 = 1）——約 1/3，形狀仲睇得見
 // 高亮主次係數（決定 9）：非高亮視錐嘅逐角 alpha 乘呢個數，
@@ -196,12 +254,12 @@ const DIM_LINE = 0.6;
 // 射線離開房間盒嘅距離（slab 法）：apex 喺盒入面就係出界位；喺盒
 // 外面、射線穿過個盒就係遠邊出口位（街外望入嗰種，唔好截喺入口）；
 // 成條射線唔經過個盒（喺盒外指向出面）就回傳 null，唔夾。
-function rayBoxExit(origin, dir) {
+function rayBoxExit(origin, dir, box) {
   let tmin = -Infinity, tmax = Infinity;
   const axes = [
-    [origin.x, dir.x, ROOM_BOX.minX, ROOM_BOX.maxX],
-    [origin.y, dir.y, ROOM_BOX.minY, ROOM_BOX.maxY],
-    [origin.z, dir.z, ROOM_BOX.minZ, ROOM_BOX.maxZ],
+    [origin.x, dir.x, box.minX, box.maxX],
+    [origin.y, dir.y, box.minY, box.maxY],
+    [origin.z, dir.z, box.minZ, box.maxZ],
   ];
   for (const [o, d, lo, hi] of axes) {
     if (Math.abs(d) < 1e-9) {
@@ -265,6 +323,16 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   let panelOpen = false;   // 有底部 sheet 面板開住（主程式 doLayout 通知）：
                            // 小地圖要讓位隱藏，唔好俾面板遮住（2026-12-28 查修）
   let sceneData = null;    // 目前場景 JSON
+  // 目前場景嘅裁剪盒＋衍生平面組（setScene 嗰陣按場景 bounds
+  // 更新；冇 bounds 嗰陣 = 預設房殼，全部計算同舊版逐位一致）
+  let box = { ...DEFAULT_BOUNDS };
+  let openPlanes = openPlanesOf(box);
+  let roomPlanes = roomPlanesOf(box);
+  function setBox(data) {
+    box = boundsOf(data);
+    openPlanes = openPlanesOf(box);
+    roomPlanes = roomPlanesOf(box);
+  }
   let builtHighlightId = null; // 而家砌緊嗰版嘅高亮係邊部（轉咗要重砌）
   let entries = new Map(); // camId → 計算結果（debug／小地圖共用）
   let lastFillPositions = []; // 最近一次砌出嘅填充頂點（debugInfo 用：
@@ -276,20 +344,15 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   const raycaster = new THREE.Raycaster();
 
   // ---------- 房殼稜線框（決定 7） ----------
-  // 房殼 8 隻角（ROOM_BOX 六面交界）＋12 條稜嘅端點對。
-  const SHELL_CORNERS = [
-    [ROOM_BOX.minX, ROOM_BOX.minY, ROOM_BOX.minZ], [ROOM_BOX.maxX, ROOM_BOX.minY, ROOM_BOX.minZ],
-    [ROOM_BOX.maxX, ROOM_BOX.minY, ROOM_BOX.maxZ], [ROOM_BOX.minX, ROOM_BOX.minY, ROOM_BOX.maxZ],
-    [ROOM_BOX.minX, ROOM_BOX.maxY, ROOM_BOX.minZ], [ROOM_BOX.maxX, ROOM_BOX.maxY, ROOM_BOX.minZ],
-    [ROOM_BOX.maxX, ROOM_BOX.maxY, ROOM_BOX.maxZ], [ROOM_BOX.minX, ROOM_BOX.maxY, ROOM_BOX.maxZ],
-  ];
+  // 房殼 12 條稜嘅端點對（角位按目前場景嘅盒計，見 shellCornersOf）。
   const SHELL_EDGES = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4],
     [0, 4], [1, 5], [2, 6], [3, 7]];
   const SHELL_COLOR = [0.96, 0.77, 0.26]; // 琥珀 #f5c542，同小地圖殼矩形同一隻色
   function buildShellFrame() {
+    const corners = shellCornersOf(box);
     const pos = [], colors = [];
     for (const [a, b] of SHELL_EDGES) {
-      pos.push(...SHELL_CORNERS[a], ...SHELL_CORNERS[b]);
+      pos.push(...corners[a], ...corners[b]);
       colors.push(...SHELL_COLOR, ...SHELL_COLOR);
     }
     const geo = new THREE.BufferGeometry();
@@ -351,7 +414,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     const distToTarget = fwd.length() || 1;
     fwd.normalize();
     const length = THREE.MathUtils.clamp(
-      distToTarget * LENGTH_PAST_TARGET, LENGTH_MIN, LENGTH_MAX);
+      distToTarget * LENGTH_PAST_TARGET, LENGTH_MIN, frustumLengthMax(data));
     const fovDeg = fovFromFocal(cam.focalLengthMm || 35, cam.aspectRatio);
     const tanV = Math.tan(fovDeg * Math.PI / 360);
     const tanH = tanV * aspectOf(cam.aspectRatio);
@@ -385,14 +448,14 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
         : Math.min(fullDist, Math.max(LENGTH_FLOOR, hit * HIT_PULLBACK));
       // 房界上限：射線經過房間盒嗰陣，唔准長過離開個盒嘅距離
       // （見檔頭決定 2c；同物件截斷取細嗰個，兩邊都唔穿）
-      const boxExit = rayBoxExit(apex, dir);
+      const boxExit = rayBoxExit(apex, dir, box);
       if (boxExit != null) useDist = Math.min(useDist, Math.max(LENGTH_FLOOR, boxExit));
       // 角點夾入房界（決定 2d）：apex 喺盒外、射線 miss 個盒嗰陣
       // 上面三重都截唔到，角點逐軸夾返入盒先至保證唔出界
       const cornerPoint = apex.clone().addScaledVector(dir, useDist);
-      cornerPoint.x = THREE.MathUtils.clamp(cornerPoint.x, ROOM_BOX.minX, ROOM_BOX.maxX);
-      cornerPoint.y = THREE.MathUtils.clamp(cornerPoint.y, ROOM_BOX.minY, ROOM_BOX.maxY);
-      cornerPoint.z = THREE.MathUtils.clamp(cornerPoint.z, ROOM_BOX.minZ, ROOM_BOX.maxZ);
+      cornerPoint.x = THREE.MathUtils.clamp(cornerPoint.x, box.minX, box.maxX);
+      cornerPoint.y = THREE.MathUtils.clamp(cornerPoint.y, box.minY, box.maxY);
+      cornerPoint.z = THREE.MathUtils.clamp(cornerPoint.z, box.minZ, box.maxZ);
       corners.push(cornerPoint);
       fullDistances.push(fullDist);
       hitDistances.push(hit);
@@ -415,20 +478,13 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   }
 
   // ---------- 體積求交：視錐 ∩ 房間盒（決定 2e） ----------
-  // 房盒 6 個平面（keepAbove=true 嗰面保留座標 ≥ 界值嗰邊）。
-  const ROOM_PLANES = [
-    { axis: 'x', value: ROOM_BOX.minX, keepAbove: true },
-    { axis: 'x', value: ROOM_BOX.maxX, keepAbove: false },
-    { axis: 'y', value: ROOM_BOX.minY, keepAbove: true },
-    { axis: 'y', value: ROOM_BOX.maxY, keepAbove: false },
-    { axis: 'z', value: ROOM_BOX.minZ, keepAbove: true },
-    { axis: 'z', value: ROOM_BOX.maxZ, keepAbove: false },
-  ];
+  // 房盒 6 個平面喺 roomPlanes（按目前場景嘅盒計，見 setBox；
+  // keepAbove=true 嗰面保留座標 ≥ 界值嗰邊）。
   // Sutherland–Hodgman：多邊形逐個平面裁剪。保留頂點次序（卷向
   // 唔變，填充材質 FrontSide 先至畫得啱）；交點用線性插值計。
   function clipPolygonToBox(poly) {
     let out = poly;
-    for (const plane of ROOM_PLANES) {
+    for (const plane of roomPlanes) {
       if (!out.length) break;
       const dist = (p) => plane.keepAbove
         ? p[plane.axis] - plane.value
@@ -475,21 +531,30 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   // 得一個頂點掂到幅面嗰啲，多數係視錐自己嘅斜面啱啱掂到界
   // 角——嗰啲係實打實嘅錐身，淡咗會令成個錐身忽明忽暗。
   function triTouchesOpenPlane(tri) {
-    for (const plane of OPEN_PLANES) {
+    for (const plane of openPlanes) {
       let n = 0;
       for (const v of tri) if (onOpenPlane(v, plane)) n++;
       if (n >= 2) return true;
     }
     return false;
   }
-  // 邊分組：兩個端點同貼同一幅開放面，段邊先入淡出組。跨組
-  // 邊（例如貼實面嗰塊面同貼開放面嗰塊面之間嗰條殼稜）得一
-  // 邊貼住，唔夠數，保持實色——條界線要留得住，唔好成幅淡晒。
-  function edgeTouchesOpenPlane(a, b) {
-    for (const plane of OPEN_PLANES) {
-      if (onOpenPlane(a, plane) && onOpenPlane(b, plane)) return true;
-    }
-    return false;
+  // 邊分組（查修輪十改，決定 11）：一段邊只要係任何一個淡出
+  // 三角嘅邊，就跟嗰個三角一齊淡出。舊準則（兩端點同貼一幅
+  // 開放面先淡）分唔到淡出三角嘅斜邊——嗰啲邊一端貼開放面、
+  // 一端喺錐身，保持全實嗰陣投影出實房輪廓外，睇落似線伸出
+  // 殼外（阿瑤 v0.10.7／v0.11.0 兩次回報）。新準則包埋舊準則
+  // （證明見決定 11），殼界由稜線框標示，唔靠視錐邊留界。
+  function fadedEdgeKeys(e) {
+    const keyOf = (v) => v.x.toFixed(4) + ',' + v.y.toFixed(4) + ',' + v.z.toFixed(4);
+    const keys = new Set();
+    e.clipped.forEach((tri, i) => {
+      if (!e.clippedFade[i]) return;
+      for (let k = 0; k < 3; k++) {
+        const ka = keyOf(tri[k]), kb = keyOf(tri[(k + 1) % 3]);
+        keys.add(ka < kb ? ka + '|' + kb : kb + '|' + ka);
+      }
+    });
+    return keys;
   }
 
   // 填充：用裁剪後三角（決定 2e）逐角寫入（非索引三角形湯）。
@@ -510,11 +575,12 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
   // 邊線：裁剪後三角嘅邊（同一部機入面去重——相鄰三角共用邊唔好
   // 畫兩次，透明線疊色會深咗）。因為邊全部嚟自裁剪後幾何，每段
   // 線天然喺房界之內，唔再有 apex→角嗰種直穿出界嘅腿。alpha
-  // 跟邊分組（決定 8）：貼開放面嗰啲邊同填充一致淡出；再乘
-  // 主次係數（決定 9）。
+  // 跟邊分組（決定 11，查修輪十）：係淡出三角嘅邊就跟住淡出；
+  // 再乘主次係數（決定 9）。
   function appendClippedEdges(positions, colors, e) {
     const rgb = e.highlighted ? COLOR_HI : COLOR_NORMAL;
     const dim = e.highlighted ? 1 : DIM_LINE;
+    const faded = fadedEdgeKeys(e);
     const keyOf = (v) => v.x.toFixed(4) + ',' + v.y.toFixed(4) + ',' + v.z.toFixed(4);
     const seen = new Set();
     for (const tri of e.clipped) {
@@ -524,7 +590,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
         const id = ka < kb ? ka + '|' + kb : kb + '|' + ka;
         if (seen.has(id)) continue;
         seen.add(id);
-        const alpha = (edgeTouchesOpenPlane(a, b) ? FADE_ALPHA : 1) * dim;
+        const alpha = (faded.has(id) ? FADE_ALPHA : 1) * dim;
         positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
         colors.push(...rgb, alpha, ...rgb, alpha);
       }
@@ -602,33 +668,53 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     if (!minimapEl) return;
     const ctx = minimapEl.getContext('2d');
     const W = minimapEl.width, H = minimapEl.height, PAD = 10;
-    const scale = (W - PAD * 2) / 6; // 地面 6×6 米
-    const px = (x) => PAD + (x + 3) * scale;
-    const py = (z) => PAD + (z + 3) * scale;
+    // 世界→畫布映射：冇自帶 bounds 嗰陣係舊版嗰套（窗口 −3..3、
+    // 地面 6×6，逐位照舊）；有 bounds 就成個窗口 fit 落 bounds
+    // 矩形（等比、置中），長街嗰種長條形都成條入到畫（評估
+    // 第 2.3 節：小地圖要按 bounds 長闊比縮放）。
+    const custom = hasCustomBounds(sceneData);
+    let scale, px, py;
+    if (!custom) {
+      scale = (W - PAD * 2) / 6; // 地面 6×6 米
+      px = (x) => PAD + (x + 3) * scale;
+      py = (z) => PAD + (z + 3) * scale;
+    } else {
+      const bw = box.maxX - box.minX, bd = box.maxZ - box.minZ;
+      scale = Math.min((W - PAD * 2) / bw, (H - PAD * 2) / bd);
+      const ox = PAD + ((W - PAD * 2) - bw * scale) / 2;
+      const oz = PAD + ((H - PAD * 2) - bd * scale) / 2;
+      px = (x) => ox + (x - box.minX) * scale;
+      py = (z) => oz + (z - box.minZ) * scale;
+    }
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = '#2b2f36';
     ctx.fillRect(0, 0, W, H);
-    // 地面範圍
+    // 地面範圍（有 bounds 嗰陣 = bounds 矩形，同 scene-builder
+    // 按 bounds 砌嗰塊地面一致）
     ctx.fillStyle = '#3d434c';
-    ctx.fillRect(px(-3), py(-3), 6 * scale, 6 * scale);
+    if (!custom) ctx.fillRect(px(-3), py(-3), 6 * scale, 6 * scale);
+    else ctx.fillRect(px(box.minX), py(box.minZ), (box.maxX - box.minX) * scale, (box.maxZ - box.minZ) * scale);
     if (!sceneData) return;
-    // 牆（跟 scene-builder 嗰兩幅：後牆 z=-2 闊 5、左牆 x=-2.5 長 4）
-    ctx.strokeStyle = '#9aa1ab';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(px(-2.5), py(-2)); ctx.lineTo(px(2.5), py(-2));
-    ctx.moveTo(px(-2.5), py(-2)); ctx.lineTo(px(-2.5), py(2));
-    ctx.stroke();
-    // 房殼邊界矩形（視錐裁剪跟嘅有限房殼：x −2.5..3、z −2..3）：
-    // 牆身本身得兩段（後牆去到 x=2.5、左牆去到 z=2），殼界喺牆
-    // 段以外係平面延伸——冇畫出嚟嗰陣，裁到界邊嘅視錐睇落似
-    // 溢出牆外（Draya v0.10.6 建議：畫返房殼邊界等用家知嗰度
-    // 係延伸界）。琥珀虛線同灰色實牆分開，一眼分到邊段係真牆、
-    // 邊段係裁剪界。
+    if (!custom) {
+      // 牆（跟 scene-builder 嗰兩幅：後牆 z=-2 闊 5、左牆 x=-2.5 長 4）
+      ctx.strokeStyle = '#9aa1ab';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(px(-2.5), py(-2)); ctx.lineTo(px(2.5), py(-2));
+      ctx.moveTo(px(-2.5), py(-2)); ctx.lineTo(px(-2.5), py(2));
+      ctx.stroke();
+    }
+    // 房殼邊界矩形（視錐裁剪跟嘅有限邊界）：牆身本身得兩段
+    // （後牆去到 x=2.5、左牆去到 z=2），殼界喺牆段以外係平面
+    // 延伸——冇畫出嚟嗰陣，裁到界邊嘅視錐睇落似溢出牆外
+    // （Draya v0.10.6 建議：畫返房殼邊界等用家知嗰度係延伸
+    // 界）。琥珀虛線同灰色實牆分開，一眼分到邊段係真牆、邊
+    // 段係裁剪界。有 bounds 嗰陣矩形 = bounds 本身（室外冇
+    // 實牆，成個矩形都係界）。
     ctx.strokeStyle = 'rgba(245,197,66,0.75)';
     ctx.lineWidth = 1.5;
     ctx.setLineDash([4, 3]);
-    ctx.strokeRect(px(-2.5), py(-2), 5.5 * scale, 5 * scale);
+    ctx.strokeRect(px(box.minX), py(box.minZ), (box.maxX - box.minX) * scale, (box.maxZ - box.minZ) * scale);
     ctx.setLineDash([]);
     // 物件平面佔位
     (sceneData.objects || []).filter((o) => !o.hidden).forEach((o) => {
@@ -730,6 +816,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
     // 換場景／編輯落實嗰陣叫（main 嘅 onSceneChanged）：成批重砌
     setScene(data) {
       sceneData = data;
+      setBox(data); // 裁剪盒跟場景 bounds 走（冇就預設房殼）
       rebuild();
       syncVisibility();
     },
@@ -769,7 +856,7 @@ export function createFrustumLayer({ threeScene, cameraLayer, getSceneGroup, get
         shellFrame: {
           present: group.children.some((c) => c.name === 'roomShellFrame'),
           segments: SHELL_EDGES.length,
-          box: { ...ROOM_BOX },
+          box: { ...box },
         },
         fillPositions: [...lastFillPositions],
         linePositions: [...lastEdgePositions],

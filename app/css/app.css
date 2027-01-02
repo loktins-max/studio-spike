@@ -78,7 +78,12 @@ body { display: flex; align-items: flex-start; justify-content: center; overflow
      （開關掣／分類掣接線＋開機按闊度定預設：窄屏預設收起）。 */
 #consoleTabs { display: none; }
 #controls[data-console="closed"] [data-group] { display: none; }
-@media (max-width: 768px) {
+/* 窄屏定義（查修輪十擴闊，阿大拍板）：唔再齋睇闊——橫向矮屏
+   （例如 915×412）闊度過 768 但高度得 412，行桌面版面嗰陣控制
+   列食晒成個屏高、畫布剩返 57%（阿瑤 v0.11.0 實測）。所以窄屏
+   = 闊 ≤768 或者 高 ≤500，兩邊任一中就用收摺版面；main.js 嘅
+   narrowConsoleMq 要同呢度同一條 query，兩邊唔好走位。 */
+@media (max-width: 768px), (max-height: 500px) {
   /* 控制列硬頂：展開嗰陣最多 38% 屏高，入面捲動——加埋工具列
      硬頂（下面），窄屏直向畫布點都有六成以上（查修輪九驗收） */
   #controls { max-height: 38vh; overflow-y: auto; }
@@ -237,6 +242,7 @@ body.sheet-open #editBar, body.sheet-open #camBar { display: none !important; }
   background: #2b2f36; border-top: 1px solid #454b54; }
 #editBar #selName { font-size: 14px; font-weight: 600; white-space: nowrap; }
 #editBar .sliderLabel { font-size: 13px; color: #b9bec7; }
+#controls .sliderLabel { font-size: 13px; color: #b9bec7; align-self: center; }
 #editBar #rotSlider, #editBar #scaleSlider, #editBar #heightSlider { flex: 1 1 110px; min-height: 48px; accent-color: #d97b29; }
 #editBar #rotVal, #editBar #scaleVal, #editBar #heightVal { font: 13px ui-monospace, Menlo, Consolas, monospace; min-width: 40px; }
 #editBar .heightMeters { font: 13px ui-monospace, Menlo, Consolas, monospace; color: #7ee787; }
@@ -269,6 +275,17 @@ body.sheet-open #editBar, body.sheet-open #camBar { display: none !important; }
 /* 焦距快掣／畫幅掣組跟返姿勢掣嗰套 display:contents 排法；而家嗰個值用 accent 橙標明 */
 #camFocalPresets, #camAspectBtns { display: contents; }
 #camBar button.active { background: #d97b29; border-color: #d97b29; color: #fff; }
+/* 焦距數字輸入（查修輪十）：同滑桿並排，闊度夠打三位數就得 */
+#camBar #camFocalNum { width: 76px; }
+/* 瞄準選擇掣組（查修輪十）：用返控制台分類目錄嗰種樣式——一列
+   細掣、揀中嗰個 accent 橙高亮（#camBar button.active 已包）；
+   容器同手動點輸入都用 display:contents 融入工具列排版，
+   唔好另外起盒食多一行 */
+#camAimBtns, #camAimPointInputs { display: contents; }
+#camBar #camAimX, #camBar #camAimY, #camBar #camAimZ { width: 76px; }
+/* 環境掣組／畫質掣組（查修輪十）：控制台入面嘅細掣列，同分類
+   目錄同一視覺語言；揀中嗰個跟 #controls button.active 嗰套橙 */
+#envBtns, #qualityBtns { display: contents; }
 
 /* 底部 sheet 面板（清單／加入）：實色、最多 55% 螢幕高、自己捲動
    （查修輪九由 40% 放寬：控制台收摺後畫布多返空間；仍然硬性

@@ -110,6 +110,30 @@ const POSES = {
     'upperArm.L': [-10, 0, -4], 'upperArm.R': [-10, 0, 4],
     'forearm.L': [-14, 0, 0], 'forearm.R': [-14, 0, 0],
   },
+  // 坐住睇報紙（2027-01-01，《午夜電車》Shot 2 道具批）：坐姿腿
+  // ＋雙手向前攞住展開報紙（道具見 POSE_PROP sit_read）、頭微低。
+  // 舊發現覆核：hold_book 唔降 hips（企姿拎書），坐住睇嘢一定要
+  // 行坐姿分支——呢個姿勢同 sit／sit_sleep 一齊入 SEATED_POSE_IDS。
+  sit_read: { // hips 處理見 applyPose 嘅 seat 分支（SEATED_POSE_IDS）
+    'thigh.L': [-90, 0, 0], 'thigh.R': [-90, 0, 0],
+    'shin.L': [88, 0, 0], 'shin.R': [88, 0, 0], 'foot.L': [2, 0, 0], 'foot.R': [2, 0, 0],
+    'upperArm.L': [-42, 0, -14], 'upperArm.R': [-42, 0, 14],
+    'forearm.L': [-55, 0, 0], 'forearm.R': [-55, 0, 0],
+    head: [15, 0, 0], chest: [5, 0, 0],
+  },
+  // 坐住瞓低挨頭（2027-01-01，同批）：坐姿腿＋手臂鬆垂兩側、
+  // 頭向前垂＋挨向人物左邊（head z 負數＝頭頂傾向 −X＝人物左側）、
+  // 胸／腰跟住微微側彎。俾 boy 用（Shot 2 男童靠窗瞓覺），
+  // 共用骨架其他基底照套得返（逐基底 QA 驗過，見 NOTES）。
+  sit_sleep: { // hips 處理見 applyPose 嘅 seat 分支（SEATED_POSE_IDS）
+    'thigh.L': [-90, 0, 0], 'thigh.R': [-90, 0, 0],
+    'shin.L': [88, 0, 0], 'shin.R': [88, 0, 0], 'foot.L': [2, 0, 0], 'foot.R': [2, 0, 0],
+    'upperArm.L': [-8, 0, -4], 'upperArm.R': [-8, 0, 4],
+    'forearm.L': [-12, 0, 0], 'forearm.R': [-12, 0, 0],
+    // z 符號實測（v0120 套件）：頭骨向上向量 x = −sin(z 合角)，
+    // 正數先係挨向人物左邊（−X），唔好寫反
+    head: [20, 0, 26], chest: [8, 0, 7], spine: [4, 0, 3],
+  },
   point: {
     'upperArm.R': [-82, 0, 0], 'forearm.R': [-4, 0, 0],
     'upperArm.L': [6, 0, 0], head: [0, 10, 0],
@@ -140,13 +164,25 @@ const POSES = {
 // 姿勢清單（順序同 schema poseId enum 一致）：編輯面板嘅姿勢預設掣
 // 跟呢張表砌，唔好喺面板嗰邊自己再寫一份——加姿勢嗰陣改呢度就夠。
 // 中文名只係顯示層標籤，poseId 先係資料真源入面嘅值。
+// 註（2027-01-01）：sit_read／sit_sleep 兩款姿勢數據已起好＋驗好
+// （POSES 表入面），但 poseId 係 schema enum 值，要等 schema v0.2
+// 一次升版批次登記先入得 POSE_IDS——而家唔入，面板唔會出呢兩個掣、
+// 手寫 JSON 用佢哋會俾 v0.1 驗證擋返，呢個係刻意嘅（唔好繞過驗證）。
+// v0.2 落地嗰陣：schema poseId enum 尾加 sit_read、sit_sleep，
+// 再將呢度 POSE_IDS 尾同步加返兩個，就齊。
 export const POSE_IDS = ['stand', 'walk', 'sit', 'point', 'hold_phone',
   'hold_book', 'hold_ball', 'carry', 'look_back', 'crouch'];
 export const POSE_LABEL = {
   stand: '企立', walk: '行走', sit: '坐下', point: '指示',
   hold_phone: '拎電話', hold_book: '拎書', hold_ball: '拎波',
   carry: '搬抱', look_back: '回頭', crouch: '蹲低',
+  sit_read: '坐住睇報紙', sit_sleep: '坐住瞓低',
 };
+// 邊啲姿勢係「坐住」（applyPose 要降 hips 去坐面、鏡頭瞄準要行
+// 坐姿頭高）：sit 同佢嘅坐姿衍生姿勢。scene-builder 嘅瞄準／
+// 佔位砌形都查呢度，唔好各處自己寫死 'sit'。
+export const SEATED_POSE_IDS = ['sit', 'sit_read', 'sit_sleep'];
+export const isSeatedPose = (poseId) => SEATED_POSE_IDS.includes(poseId);
 
 // ---------- 姿勢道具（第二批素材，2026-12-28） ----------
 // 持物姿勢 → 道具 assetId＋掛邊隻手＋手骨本地偏移。道具 GLB 嘅原點
@@ -164,6 +200,13 @@ export const POSE_PROP = {
   hold_ball: { assetId: 'ball', hand: 'hand.R', position: [-0.10, -0.13, 0.03], rotation: [0, 0, 0] },
   // 紙箱：右手掛住箱頂近身一側，箱身垂喺身前；箱高 0.56，y 偏移令箱頂貼手
   carry: { assetId: 'cardboard_box', hand: 'hand.R', position: [-0.135, -0.50, 0.05], rotation: [0, 0, 0] },
+  // 報紙：左手攞住展開報紙（原點喺底邊中點），偏移令報紙置中
+  // 身前、底邊近膝頭，兩手落喺下角附近。newspaper 係待入庫資產
+  // （檔案喺 assets-pending/）——assetId 要等 schema v0.2 登記；
+  // 呢條記錄而家喺 app 入面唔會被觸發（sit_read 本身未入
+  // POSE_IDS／schema），v0.2 落地先一齊生效。偏移逐 QA 截圖調過
+  // （render-test-v0120-props）。
+  sit_read: { assetId: 'newspaper', hand: 'hand.L', position: [0.30, -0.28, 0.08], rotation: [-22, 0, 0] },
 };
 
 // 將一件道具節點掛上對應手骨（scene-builder 載好範本、clone 完先叫）。
@@ -197,7 +240,7 @@ export function applyPose(root, poseId, opts = {}) {
     bone.position.y = bindY;
   });
   const hips = bones.get('hips');
-  if (poseId === 'sit' && hips) {
+  if (isSeatedPose(poseId) && hips) {
     hips.bone.position.y = (opts.seatLocalY ?? DEFAULT_SEAT_Y) + SEAT_HIP_CLEARANCE;
   }
   if (poseId === 'crouch' && hips) {
